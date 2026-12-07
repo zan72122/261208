@@ -53,7 +53,7 @@
   const IMG = {}; let META = null;
   function loadImg(name, src) { return new Promise(res => { const im = new Image(); im.onload = () => { IMG[name] = im; res(); }; im.onerror = () => res(); im.src = src; }); }
   async function loadAll() {
-    META = await (await fetch('assets/hamsters.json')).json();
+    META = window.HAM_META || await (await fetch('assets/hamsters.json')).json();
     const jobs = [];
     for (const n of Object.keys(META.sprites)) jobs.push(loadImg(n, 'assets/' + n + '.webp'));
     for (const n of Object.keys(META.ears)) jobs.push(loadImg('ear_' + n, 'assets/ear_' + n + '.webp'));
@@ -120,7 +120,7 @@
 
   // ---------------------------------------------------------------- helpers: sprite meta
   const SPR = (h, pose) => META.sprites['ham_' + (pose || h.pose) + '_' + h.pal];
-  function hamScale(h) { return dScale(h.d) * HB * h.size * (inDango(h) ? SLOTS[h.slot].size * 1.06 : 1); }
+  function hamScale(h) { return dScale(h.d) * HB * h.size * (inDango(h) ? SLOTS[h.slot].size * 1.06 : 1) * (1 + (h.liftK || 0) * 0.1); }
   function footY(h) { return groundY(h.d) - h.lift; }
   function setPose(h, p) { if (h.pose === p) return; h.prevPose = h.pose; h.pose = p; h.poseK = 0; }
   function setState(h, s, dur) { h.state = s; h.st = 0; h.dur = dur == null ? 1 : dur; }
@@ -274,7 +274,7 @@
     // ground shadow (not for dango members: the nest gets one big shadow)
     if (h.slot < 0 || !(h.state === 'sleep' || h.state === 'settle' || h.state === 'poke' || h.state === 'wake')) {
       const gy = groundY(h.d); const hgt = Math.max(0, gy - fy);
-      const sa = 0.28 * clamp(1 - hgt / 400, 0.25, 1) * h.alpha;
+      const sa = (h.held ? 0.22 : 0.28) * clamp(1 - hgt / 500, 0.35, 1) * h.alpha;
       const g = ctx.createRadialGradient(h.x, gy, 0, h.x, gy, 95 * s * 2);
       g.addColorStop(0, 'rgba(70,52,35,' + sa + ')'); g.addColorStop(1, 'rgba(70,52,35,0)');
       ctx.fillStyle = g; ctx.save(); ctx.translate(h.x, gy); ctx.scale(1, 0.28); ctx.translate(-h.x, -gy);
@@ -385,6 +385,7 @@
     // tilt spring toward 0 unless held/climbing
     if (!h.held && h.state !== 'climb' && h.state !== 'climbDown' && h.state !== 'settle') { const r0 = inDango(h) ? SLOTS[h.slot].rot : 0; h.rotV += (-(h.rot - r0) * 60 - h.rotV * 10) * dt; h.rot += h.rotV * dt; }
     h.headDy *= Math.pow(0.02, dt);
+    if (h.state !== 'held' && h.liftK) h.liftK = Math.max(0, h.liftK - dt * 4);
 
     switch (h.state) {
       case 'idle': {
@@ -436,7 +437,7 @@
         h.moving = false; setPose(h, 'walk');
         const k = sstep(0, 0.4, h.st) * (1 - sstep(0.9, 1.3, h.st));
         h.mouth = k; h.eye = 1 - k * 0.8; h.headDy = -k * 5; h.sx = 1 + k * 0.04;
-        if (h.st > 1.4) { h.mouth = 0; h.sx = 1; headToDango(h); }
+        if (h.st > 1.4) { h.mouth = 0; h.sx = 1; if (sleepPhase()) headToDango(h); else { h.sleepy = false; setState(h, 'idle', 0.5); } }
         break;
       }
       case 'wheelRun': {
@@ -499,7 +500,7 @@
         break;
       }
       case 'held': {
-        h.moving = true; setPose(h, 'walk'); h.walkPh += dt * 20; h.eye = 1;
+        h.moving = true; setPose(h, 'walk'); h.walkPh += dt * 20; h.eye = 1; h.liftK = Math.min(1, (h.liftK || 0) + dt * 5);
         // follow the finger, swing a little like a pendulum
         const tx = h.hx, ty = h.hy;
         const px = h.x;
@@ -578,12 +579,27 @@
 
   // ---------------------------------------------------------------- day cycle
   function setPhase(p) { W.phase = p; W.phaseT = 0; }
+  // at dusk/night nobody should still be heading for (or holding) a place in the pile
+  function releaseStraySlots() {
+    for (const h of hams) {
+      if (inDango(h) || h.held) continue;
+      if (h.sleepy) h.sleepy = false;
+      if (h.slot >= 0) {
+        if (slotOwner[h.slot] === h) slotOwner[h.slot] = null;
+        h.slot = -1;
+        if (h.state === 'climb') { h.lift = 0; h.rot = 0; }
+        if (h.state === 'walk' || h.state === 'climb' || h.state === 'yawn') { h.next = null; h.mouth = 0; h.sx = 1; setState(h, 'idle', 0.5); }
+      }
+    }
+    for (let i = 0; i < slotOwner.length; i++) { const o = slotOwner[i]; if (o && o.slot !== i) slotOwner[i] = null; }
+  }
   function updatePhase(dt) {
     W.phaseT += dt;
     const nSleep = hams.filter(h => inDango(h) && h.state !== 'wake').length;
     switch (W.phase) {
       case 'night':
         W.sky = lerp(W.sky, 0, dt * 0.5); W.warm = lerp(W.warm, 0, dt * 0.5);
+        releaseStraySlots();
         if (W.phaseT > (W.cycle === 0 ? 5 : 38)) { setPhase('dawn'); W.gatherNext = 1.0; }
         break;
       case 'dawn': {
@@ -629,7 +645,7 @@
           const top = cand.filter(h => SLOTS[h.slot].row === (cand[0] ? SLOTS[cand[0].slot].row : 0));
           if (top.length) { const h = pick(top); setState(h, 'wake', 2); Snd.squeak(0.95, 0.03, pan(h.x)); }
         }
-        hams.forEach(h => { if (h.sleepy && !inDango(h)) { h.sleepy = false; if (h.state === 'walk' || h.state === 'climb') { if (h.state === 'climb') { slotOwner[h.slot] = null; h.slot = -1; h.lift = 0; } setState(h, 'idle', 0.5); } } });
+        releaseStraySlots();
         if (W.phaseT > 24 && !hams.some(h => inDango(h))) { setPhase('night'); W.cycle++; W.bloomT = -1; }
         break;
       }
@@ -723,7 +739,7 @@
     for (let i = 0; i < fog.length; i++) { let v = fog[i] * mul - sub; if (v < 0.002) v = 0; fog[i] = v; if (v > mx) mx = v; }
     fogAny = mx > 0.004 ? 1 : 0;
     // droplets form where the fog is thick, then slide down leaving clear trails
-    if (W.phase === 'day' && Math.random() < dt * 0.8) {
+    if (W.phase === 'day' && Math.random() < dt * 0.4) {
       const x = rand(GL.x0 + 30, GL.x1 - 30), y = rand(GL.y0 + 30, GL.y1 - 200);
       if (fogAt(x, y) > 0.6) drops.push({ x, y, r: rand(2.5, 5), wait: rand(0.5, 2.5), vy: 0, life: 0 });
     }
