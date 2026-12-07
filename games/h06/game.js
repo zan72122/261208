@@ -39,7 +39,8 @@
   let dpr = 1;
   let VIEW = new DOMMatrix();
   const PORTRAIT_W = 1000;
-  const view = { s: 1, ox: 0, oy: 0, vx0: 0, vy0: 0, vw: W, vh: H, portrait: false, camX: NEST.x };
+  const view = { s: 1, bs: 1, ox: 0, oy: 0, vx0: 0, vy0: 0, vw: W, vh: H, bvx0: 0, bvy0: 0, bvw: W, bvh: H,
+    portrait: false, camX: NEST.x, zoom: 1, zx: NEST.x, zy: 600 };
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = window.innerWidth, ch = window.innerHeight;
@@ -49,24 +50,36 @@
     cv.style.height = ch + 'px';
     view.portrait = ch > cw * 1.05;
     // portrait phones: show ~1000 units of the cage and follow the hamster
-    view.s = view.portrait ? Math.min(cw / PORTRAIT_W, ch / H) * dpr : Math.min(cw / W, ch / H) * dpr;
+    view.bs = view.portrait ? Math.min(cw / PORTRAIT_W, ch / H) * dpr : Math.min(cw / W, ch / H) * dpr;
     applyCam();
   }
   function applyCam() {
-    const s = view.s;
+    // base framing (whole cage; portrait: follows the hamster), then an optional gentle close-up inside it
+    const bs = view.bs;
+    let ox, oy;
     if (view.portrait) {
-      const half = cv.width / s / 2;
+      const half = cv.width / bs / 2;
       view.camX = clamp(view.camX, Math.min(W / 2, half), Math.max(W / 2, W - half));
-      view.ox = cv.width / 2 - view.camX * s;
-      view.oy = cv.height / 2 - 600 * s;
+      ox = cv.width / 2 - view.camX * bs;
+      oy = cv.height / 2 - 600 * bs;
     } else {
-      view.ox = (cv.width - W * s) / 2;
-      view.oy = (cv.height - H * s) / 2;
+      ox = (cv.width - W * bs) / 2;
+      oy = (cv.height - H * bs) / 2;
     }
-    view.vx0 = -view.ox / s;
-    view.vy0 = -view.oy / s;
-    view.vw = cv.width / s;
-    view.vh = cv.height / s;
+    view.bvx0 = -ox / bs; view.bvy0 = -oy / bs; view.bvw = cv.width / bs; view.bvh = cv.height / bs;
+    const z = view.zoom;
+    if (z > 1.001) {
+      const s = bs * z, hw = view.bvw / (2 * z), hh = view.bvh / (2 * z);
+      const cx = clamp(view.zx, view.bvx0 + hw, view.bvx0 + view.bvw - hw);
+      const cy = clamp(view.zy, view.bvy0 + hh, view.bvy0 + view.bvh - hh);
+      view.s = s; view.ox = cv.width / 2 - cx * s; view.oy = cv.height / 2 - cy * s;
+    } else {
+      view.s = bs; view.ox = ox; view.oy = oy;
+    }
+    view.vx0 = -view.ox / view.s;
+    view.vy0 = -view.oy / view.s;
+    view.vw = cv.width / view.s;
+    view.vh = cv.height / view.s;
   }
   window.addEventListener('resize', resize);
   resize();
@@ -77,7 +90,8 @@
   for (const k of Object.keys(MH)) imgList.push(['ham_' + k, 'assets/ham_' + k + '.png']);
   for (const k of ['bottle', 'bowl', 'seed', 'tissue_box', 'tissue_pop', 'tissue_flat0', 'tissue_flat1',
     'tissue_air', 'nest_dome', 'nest_flat', 'nest_inner',
-    'shred0', 'shred1', 'shred2', 'shred3', 'shred4', 'shred5', 'shred6', 'shred7']) imgList.push([k, 'assets/' + k + '.png']);
+    'shred0', 'shred1', 'shred2', 'shred3', 'shred4', 'shred5', 'shred6', 'shred7',
+    'wad', 'wad_flap', 'cradle', 'lint0', 'lint1', 'lint2', 'lint3', 'lint4', 'lint5', 'hair0', 'hair1', 'hair2']) imgList.push([k, 'assets/' + k + '.png']);
   for (const k of ['room_day', 'room_night', 'table', 'bedding']) imgList.push([k, 'assets/' + k + '.jpg']);
   let loaded = 0;
   const loadAll = Promise.all(imgList.map(([k, src]) => new Promise((res) => {
@@ -213,7 +227,7 @@
   // ------------------------------------------------------------ nest
   const nest = {
     x: NEST.x, y: NEST.y, stage: 'flat', flatScale: 1, flatAlpha: 1,
-    dome: 0, domeV: 0, domeTarget: 1, wob: 0, wobT: 0, loose: [], material: 0, pouffT: -1,
+    dome: 0, domeV: 0, domeTarget: 1, wob: 0, wobT: 0, loose: [], material: 0, pouffT: -1, hairs: [],
     get k() { return depthK(this.y) * NEST_SCALE; },
     holeWorld() {
       const k = this.k * this.dome, h = MS.nest_dome.hole;
@@ -238,6 +252,31 @@
       this.material += n;
       if (this.stage === 'flat') this.flatScale = Math.min(1.5, this.flatScale + 0.006 * n);
       this.wob = Math.min(1, this.wob + 0.05);
+    },
+    addHair() {
+      // the hamster's own shed hairs end up woven into the tissue
+      if (this.hairs.length > 34) this.hairs.shift();
+      const h = { rot: rand(0, 360), sp: (Math.random() * 3) | 0, s: rand(0.75, 1.05), a: 0 };
+      if (this.stage === 'dome') {
+        const c = MS.nest_dome.hole, r = MS.nest_dome.holeR;
+        const a = rand(0, TAU), inner = Math.random() < 0.55;
+        const q = inner ? rand(0.15, 0.85) : rand(1.0, 1.4);
+        Object.assign(h, { lx: c[0] + Math.cos(a) * r[0] * q, ly: c[1] + Math.sin(a) * r[1] * q * (inner ? 0.8 : 1), inner });
+      } else {
+        Object.assign(h, { lx: rand(-110, 120), ly: rand(-28, -4), flat: true });
+      }
+      this.hairs.push(h);
+    },
+    drawHairs(g, M, which) {
+      for (const h of this.hairs) {
+        if (which === 'inner' ? !h.inner : which === 'flat' ? !h.flat : (h.inner || h.flat)) continue;
+        h.a = Math.min(1, h.a + 0.03);
+        const m = MS['hair' + h.sp];
+        setT(g, M.translate(h.lx, h.ly).rotate(h.rot).scale(h.s));
+        g.globalAlpha = h.a * (h.flat ? this.flatAlpha : 1);
+        g.drawImage(IMG['hair' + h.sp], m.x, m.y, m.w, m.h);
+      }
+      g.globalAlpha = 1;
     },
     addLoose(lx, ly) {
       if (this.loose.length > 60) this.loose.shift();
@@ -276,8 +315,10 @@
       if (this.stage !== 'dome' || this.dome < 0.3) return;
       const k = this.k * this.dome, m = MS.nest_inner;
       const w = this.wob * 0.035 * Math.sin(this.wobT);
-      setT(g, new DOMMatrix().translate(this.x, this.y).scale(k * (1 + w), k * (1 - w)));
+      const M = new DOMMatrix().translate(this.x, this.y).scale(k * (1 + w), k * (1 - w));
+      setT(g, M);
       g.drawImage(IMG.nest_inner, m.x, m.y, m.w, m.h);
+      this.drawHairs(g, M, 'inner');
     },
     drawFront(g) {
       const k0 = this.k;
@@ -293,6 +334,7 @@
         g.globalAlpha = this.flatAlpha;
         g.drawImage(IMG.nest_flat, m.x, m.y, m.w, m.h);
         g.globalAlpha = 1;
+        this.drawHairs(g, new DOMMatrix().translate(this.x, this.y).scale(k * (1 + w), k * (1 - w)), 'flat');
       }
       if (this.stage === 'dome') {
         const k = k0 * Math.max(0.05, this.dome), m = MS.nest_dome;
@@ -305,6 +347,7 @@
           const im = IMG['shred' + l.sp], mm = MS['shred' + l.sp];
           g.drawImage(im, -mm.w / 2, -mm.h / 2, mm.w, mm.h);
         }
+        this.drawHairs(g, M, 'rim');
       }
     },
     hit(x, y) {
@@ -330,6 +373,12 @@
     world.parts.push(Object.assign({
       type: 'fly', x0, y0, x1, y1, x: x0, y: y0, dur, t: 0, rot: rand(0, TAU), vr: rand(-10, 10),
       sp: (Math.random() * 8) | 0, s: rand(0.5, 0.8), arc: rand(40, 110), life: dur,
+    }, o));
+  }
+  function spawnFluff(x, y, floor, o = {}) {
+    world.parts.push(Object.assign({
+      type: 'fluff', x, y, vx: rand(-40, 40), vy: rand(-60, -10), rot: rand(0, 360), vr: rand(-90, 90),
+      sp: (Math.random() * 6) | 0, s: rand(0.7, 1.0), t: 0, life: rand(2.5, 4), ph: rand(0, TAU), floor,
     }, o));
   }
   function kickBits(x, y, n = 4) {
@@ -369,6 +418,12 @@
         p.vy += 600 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot = (p.rot || 0) + 6 * dt;
         if (p.y > p.floor) { p.y = p.floor; p.vx = 0; p.vy = 0; }
         if (p.t > p.life) P.splice(i, 1);
+      } else if (p.type === 'fluff') {
+        // a wisp of tissue fibre drifting down slowly
+        p.vy = Math.min(p.vy + 90 * dt, 38); p.vx *= 1 - dt * 1.5;
+        p.x += (p.vx + Math.sin(p.t * 3 + p.ph) * 14) * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
+        if (p.y > p.floor) { p.y = p.floor; p.vx = 0; p.vy = 0; p.vr = 0; }
+        if (p.t > p.life) P.splice(i, 1);
       } else if (p.type === 'bubble') {
         p.y -= (30 + p.t * 60) * dt; p.x += Math.sin(p.t * 9 + p.ph) * 6 * dt;
         if (p.y < p.top) P.splice(i, 1);
@@ -377,11 +432,21 @@
   }
   function drawParts(g, front) {
     for (const p of world.parts) {
-      const isFront = p.type === 'puff' || p.type === 'fly' || (p.type === 'shred' && p.vy < 0);
+      const isFront = p.type === 'puff' || p.type === 'fly' || (p.type === 'shred' && p.vy < 0) || (p.type === 'fluff' && p.y < p.floor - 4);
       if (front !== isFront && p.type !== 'bubble') continue;
       if (p.type === 'bubble') continue;
       const k = depthK(clamp(p.floor || p.y, 600, 760)) * PROP;
-      if (p.type === 'fly' && p.seed) {
+      if (p.type === 'fluff') {
+        const im = IMG['lint' + p.sp], m = MS['lint' + p.sp];
+        setT(g, new DOMMatrix().translate(p.x, p.y).rotate(p.rot * DEG).scale(p.s));
+        g.globalAlpha = clamp((p.life - p.t) * 2, 0, 1);
+        g.drawImage(im, m.x, m.y, m.w, m.h);
+        g.globalAlpha = 1;
+      } else if (p.type === 'fly' && p.wad) {
+        const m = MS.wad;
+        setT(g, new DOMMatrix().translate(p.x, p.y).rotate(p.rot * 0.3 * DEG).scale(p.s));
+        g.drawImage(IMG.wad, m.x, m.y, m.w, m.h);
+      } else if (p.type === 'fly' && p.seed) {
         setT(g, new DOMMatrix().translate(p.x, p.y).rotate(p.rot * DEG).scale(k * 0.9));
         g.drawImage(IMG.seed, -11, -6, 22, 12);
       } else if (p.type === 'shred' || p.type === 'fly') {
@@ -504,6 +569,13 @@
 
   // ------------------------------------------------------------ hamster
   const NECK = MH.head.pivot; // [-80,-82]
+  const MOUTH_S = MH.pull.mouth; // mouth corner, side head frame
+  // where tissue fluff can catch in the coat (body frame / side head frame / front head frame)
+  const BODY_LINT = [[-44, -120], [-8, -134], [30, -136], [70, -122], [104, -92], [66, -62], [14, -74], [-30, -84],
+    [-66, -112], [22, -110], [84, -104], [-12, -104], [48, -96]];
+  const HEAD_LINT = [[-108, -134], [-136, -62], [-98, -70], [-150, -96], [-90, -118], [-118, -128]];
+  const FRONT_LINT = [[-40, -52], [28, -58], [-58, 8], [52, 16], [2, -66], [-22, 52], [36, 48]];
+  const MESS_KEYS = ['h', 'b0', 'b1', 'b2', 'b3'];
   const HIP = [70, -10];
   const FHC = [-106, -92], FS = 0.8; // front head placement in head frame
   const POSE0 = {
@@ -528,10 +600,51 @@
       this.paw = 'walk'; this.pawPh = 0; this.idleT = 0; this.microT = 0; this.micro = { lean: 0, head: 0 };
       this.inNest = false; this.pet = 0; this.stack = []; this.reactCool = 0; this.lookAt = null;
       this.M = {}; this.firstLoad = true; this.task = 'sleep'; this.deliveries = 0; this.stepT = 0; this.drinkCount = 0;
+      // coat & material: bed-head after a night in the nest, fluff caught in the fur
+      this.mess = { h: 0.3, b0: 0.6, b1: 0.8, b2: 0.7, b3: 0.45 };
+      this.lint = [];
+      for (let i = 0; i < 6; i++) this.addLint('body');
+      this.addLint('head');
+      for (const l of this.lint) l.a = 1;
+      this.pull = 0; this.pullVis = 0; this.lumps = []; this.asym = 0; this.stuffBit = null;
+      this.wad = 0; this.wadVis = 0; this.flapA = 1.0; this.flapV = 0; this.flapCover = 0; this.rubT = 0; this.blindT = 1.4;
+      this.sink = 0; this.sinkT = 0; this.gloss = 0; this.mixT = 0; this.shakeT = 0;
       this.stack.push(this.startSleep());
     }
     // --------------------------------------------- pose helpers
     set(o) { Object.assign(this.tg, o); }
+    addLint(part) {
+      if (this.lint.filter((l) => l.part === part).length >= (part === 'body' ? 12 : 6)) return;
+      const [x, y] = pick(part === 'body' ? BODY_LINT : HEAD_LINT);
+      const f = pick(FRONT_LINT);
+      this.lint.push({ part, x: x + rand(-6, 6), y: y + rand(-5, 5), fx: f[0] + rand(-6, 6), fy: f[1] + rand(-6, 6),
+        rot: rand(0, 360), sp: (Math.random() * 6) | 0, s: rand(0.6, 0.95), a: 0 });
+    }
+    removeLint(part) {
+      const i = this.lint.findIndex((l) => !part || l.part === part);
+      if (i < 0) return false;
+      const l = this.lint[i];
+      const M = l.part === 'body' ? this.M.bodyShape : this.M.head;
+      if (M) {
+        const pt = M.transformPoint(new DOMPoint(l.x, l.y));
+        spawnFluff(pt.x, pt.y, this.y + rand(-4, 8), { vx: rand(-90, 90), vy: rand(-110, -40), sp: l.sp, s: l.s * this.k });
+      }
+      this.lint.splice(i, 1);
+      return true;
+    }
+    messMax() { return Math.max(...MESS_KEYS.map((k) => this.mess[k])); }
+    ruffle(key, amt) { this.mess[key] = clamp(this.mess[key] + amt, 0, 1); }
+    addLump() {
+      // tissue corners bunched in the pouch push small bumps out of the upper/back outline
+      if (this.lumps.length >= 5) return;
+      const a = rand(-2.7, -0.2);
+      this.lumps.push({ x: Math.cos(a) * rand(40, 52), y: Math.sin(a) * rand(34, 44), s: rand(0.24, 0.32), r: rand(-25, 25), g: 0 });
+    }
+    closeupWant() {
+      if (this.inNest && this.p.sleep < 0.5) return false;
+      return this.paw === 'stuff' || this.paw === 'groom' || this.paw === 'comb' || this.paw === 'body' ||
+        this.wadVis > 0.5 || this.task === 'gather' || this.task === 'groom' || (this.sink > 0.3 && !world.sleepy) || this.shakeT > 0;
+    }
     get k() { return depthK(this.y) * HAM_SCALE; }
     face(dir) { if (dir !== this.dir) { this.dir = dir; } }
     mouthWorld() {
@@ -580,6 +693,50 @@
       }
       // pouch
       this.pouchVis = approach(this.pouchVis, this.pouch, 5, dt);
+      // fur pulled into the mouth, tissue wad, sinking into the bedding, gloss of a tidy coat
+      this.pullVis = approach(this.pullVis, this.pull, 9, dt);
+      this.wadVis = approach(this.wadVis, this.wad, 7, dt);
+      this.sink = approach(this.sink, this.sinkT, this.sinkT > this.sink ? 0.9 : 2.2, dt);
+      const avgMess = MESS_KEYS.reduce((a, k) => a + this.mess[k], 0) / 5;
+      this.gloss = approach(this.gloss, clamp(1 - avgMess * 2.4, 0, 1) * (1 - this.sink), 0.8, dt);
+      for (const l of this.lint) l.a = Math.min(1, l.a + dt * 3);
+      for (const l of this.lumps) l.g = Math.min(1, l.g + dt * 4);
+      if (this.pouch < 0.02 && this.pouchVis < 0.05) this.lumps.length = 0;
+      if (this.stuffBit) { this.stuffBit.t += dt; if (this.stuffBit.t > 0.75) this.stuffBit = null; }
+      if (this.wadVis > 0.05) {
+        // the flap of tissue in the mouth flops about and keeps getting in the eye
+        const tgt = 1.0 + (this.moving ? Math.sin(this.walkPh * 0.9) * 0.3 : Math.sin(this.breathPh * 0.5) * 0.08);
+        this.flapV += ((tgt - this.flapA) * 60 - this.flapV * 5) * dt;
+        this.flapA += this.flapV * dt;
+        this.flapCover = clamp(1 - Math.abs(this.flapA - 1.0) / 0.32, 0, 1) * this.wadVis;
+        if (this.moving) {
+          // nose and cheek fur rub against the tissue
+          this.ruffle('h', dt * 0.05);
+          this.rubT -= dt;
+          if (this.rubT < 0) {
+            this.rubT = rand(0.9, 1.6);
+            const m = this.mouthWorld();
+            spawnFluff(m.x + rand(-10, 10), m.y - rand(0, 20), this.y + rand(-4, 6), { s: rand(0.6, 0.9) * this.k });
+            if (Math.random() < 0.55) this.addLint(Math.random() < 0.7 ? 'head' : 'body');
+            this.flapV += rand(-3, 3);
+          }
+        }
+      } else this.flapCover = 0;
+      if (this.inNest || this.sink > 0.5) {
+        // in the nest its own fur and the tissue fluff get mixed together
+        this.mixT -= dt;
+        for (const k of ['b0', 'b1', 'b2', 'b3']) this.ruffle(k, dt * (this.p.sleep > 0.5 ? 0.05 : 0.1));
+        this.ruffle('h', dt * 0.035);
+        if (this.mixT < 0) {
+          this.mixT = rand(0.9, 1.8);
+          if (Math.random() < 0.7) this.addLint(Math.random() < 0.8 ? 'body' : 'head');
+          nest.addHair();
+        }
+      }
+      if (this.shakeT > 0) {
+        this.shakeT -= dt;
+        if (Math.random() < dt * 14) this.removeLint();
+      }
       // breath / sniff / blink / ears / micro-motion
       const sleeping = this.p.sleep > 0.5;
       this.breathPh += dt * TAU * (sleeping ? 0.75 : this.moving ? 2.6 : 1.7);
@@ -615,15 +772,16 @@
       const bob = this.moving ? -Math.abs(Math.sin(this.walkPh)) * 4 * (this.pouch > 1 ? 1.6 : 1) : 0;
       const sway = this.moving && this.pouch > 0.9 ? Math.sin(this.walkPh * 0.5) * 0.04 : 0;
       const fxv = Math.abs(this.fx) < 0.35 ? Math.sign(this.fx || 1) * 0.35 : this.fx;
-      const root = new DOMMatrix().translate(this.x, this.y + this.hopY + bob).scale(fxv * k, k);
+      const root = new DOMMatrix().translate(this.x, this.y + this.hopY + bob + this.sink * 13 * k).scale(fxv * k, k);
       const lean = p.lean + (this.moving ? 0 : this.micro.lean * (1 - p.sleep));
-      const body = root.translate(HIP[0], HIP[1]).rotate((p.lift * 1.0 + sway) * DEG).translate(-HIP[0], -HIP[1]).translate(lean, 0);
+      const shk = this.shakeT > 0 ? Math.sin(this.shakeT * 75) * 0.05 * Math.min(1, this.shakeT * 5) : 0;
+      const body = root.translate(HIP[0], HIP[1]).rotate((p.lift * 1.0 + sway + shk) * DEG).translate(-HIP[0], -HIP[1]).translate(lean, 0);
       const bsx = 1 + p.stretch + br * 0.009 + p.sleep * 0.04;
       const bsy = 1 - p.squash + br * (0.018 + p.sleep * 0.01) - p.sleep * 0.1;
       const bodyShape = body.translate(0, -5).scale(bsx, bsy).translate(0, 5);
       const hx = p.headX - p.stretch * 70 + p.sleep * 4;
       const hy = p.headY - br * 0.8 + p.sleep * 16 + p.squash * 30;
-      const hr = p.headRot - p.lift * 0.82 + (this.moving ? Math.sin(this.walkPh) * 0.02 : this.micro.head * (1 - p.sleep)) + p.sleep * 0.22;
+      const hr = p.headRot - p.lift * 0.82 + (this.moving ? Math.sin(this.walkPh) * 0.02 : this.micro.head * (1 - p.sleep)) + p.sleep * 0.22 - shk * 2;
       const head = body.translate(NECK[0] + hx, NECK[1] + hy).rotate(hr * DEG).translate(-NECK[0], -NECK[1]);
       this.M = { root, body, bodyShape, head, br };
     }
@@ -633,7 +791,7 @@
       // ground shadow
       if (!this.inNest) {
         setT(g, new DOMMatrix().translate(this.x - this.dir * 0 * k, this.y + 2).scale(k * 2.3 * (1 - p.lift * 0.3), k * 0.95 * (1 + this.hopY / 300)));
-        g.globalAlpha = 0.85; g.drawImage(SHADOW, -64, -20); g.globalAlpha = 1;
+        g.globalAlpha = 0.85 * (1 - this.sink * 0.7); g.drawImage(SHADOW, -64, -20); g.globalAlpha = 1;
       }
       const pawHold = p.pawUp > 0.5;
       // far paws + hind feet (behind body)
@@ -642,10 +800,81 @@
       if (!this.front) this.drawEar(g, 'ear_far', 0.9);
       setT(g, M.bodyShape);
       this.part(g, 'body');
+      this.drawCoat(g);
       if (pawHold) this.drawHeldPaws(g, true);
       // head
       this.drawHead(g);
       if (pawHold) this.drawHeldPaws(g, false);
+    }
+    drawCoat(g) {
+      // ruffled patches, the sheen of a tidy coat, tissue fluff caught in the fur
+      const M = this.M.bodyShape;
+      setT(g, M);
+      for (let i = 0; i < 4; i++) { const a = this.mess['b' + i]; if (a > 0.02) this.part(g, 'mess_b' + i, Math.min(1, a * 1.15)); }
+      if (this.gloss > 0.03) this.part(g, 'sheen', this.gloss * 0.9);
+      for (const l of this.lint) if (l.part === 'body') this.drawLint(g, M, l.x, l.y, l);
+      if (this.sink > 0.05) {
+        // asleep in the bedding: scraps of tissue drawn up over the back and rump
+        g.globalAlpha = clamp((this.sink - 0.05) * 1.4, 0, 1);
+        for (const [x, y, r, sp, sc] of [[-12, -128, -12, 2, 1.05], [44, -130, 18, 5, 1.0], [94, -104, 52, 7, 0.95], [128, -64, 80, 1, 0.9], [-52, -112, -30, 3, 0.8]]) {
+          const m = MS['shred' + sp];
+          setT(g, M.translate(x, y + (1 - this.sink) * 30).rotate(r).scale(sc));
+          g.drawImage(IMG['shred' + sp], -m.w / 2, -m.h / 2, m.w, m.h);
+        }
+        g.globalAlpha = 1;
+      }
+    }
+    drawLint(g, M, x, y, l) {
+      const m = MS['lint' + l.sp];
+      setT(g, M.translate(x, y).rotate(l.rot).scale(l.s));
+      g.globalAlpha = l.a;
+      g.drawImage(IMG['lint' + l.sp], m.x, m.y, m.w, m.h);
+      g.globalAlpha = 1;
+    }
+    drawCradle(g) {
+      // the soft tissue the sleeping hamster sinks into (in front of its lower body)
+      const k = this.k, m = MS.cradle;
+      const br = Math.sin(this.breathPh) * 0.012 * this.sink;
+      setT(g, new DOMMatrix().translate(this.x + this.fx * 6 * k, this.y + 9 * k)
+        .scale(k * 0.92 * (1 + br), k * (0.4 + 0.6 * this.sink) * 0.82));
+      g.globalAlpha = clamp(this.sink * 1.6, 0, 1);
+      g.drawImage(IMG.cradle, m.x, m.y, m.w, m.h);
+      g.globalAlpha = 1;
+    }
+    drawWad(g, H, front) {
+      const a = this.wadVis, m = MS.wad, f = MS.wad_flap;
+      const bob = Math.sin(this.walkPh * 2) * (this.moving ? 2 : 0.5);
+      g.globalAlpha = Math.min(1, a * 1.5);
+      if (!front) {
+        setT(g, H.translate(MOUTH_S[0] - 6, MOUTH_S[1] + 6 + bob).rotate(-12).scale(0.8 * (0.6 + 0.4 * a)));
+        g.drawImage(IMG.wad, m.x, m.y, m.w, m.h);
+        setT(g, H.translate(MOUTH_S[0] + 2, MOUTH_S[1] - 8 + bob).rotate(this.flapA * DEG).scale(0.8, 0.8 * (0.6 + 0.4 * a)));
+        g.drawImage(IMG.wad_flap, f.x, f.y, f.w, f.h);
+      } else {
+        setT(g, H.translate(0, 46 + bob).rotate(6).scale(0.95 * (0.6 + 0.4 * a)));
+        g.drawImage(IMG.wad, m.x, m.y, m.w, m.h);
+        setT(g, H.translate(8, 28 + bob).rotate((this.flapA - 0.32) * DEG).scale(0.85, 0.85 * (0.6 + 0.4 * a)));
+        g.drawImage(IMG.wad_flap, f.x, f.y, f.w, f.h);
+      }
+      g.globalAlpha = 1;
+    }
+    drawLumps(g, Pm, pv) {
+      // tissue bunched up inside the pouch pushes out uneven bumps
+      const c = MH.pouch.center;
+      for (const l of this.lumps) {
+        const ss = l.s * l.g * clamp(pv, 0, 1.2);
+        if (ss < 0.03) continue;
+        setT(g, Pm.translate(c[0] + l.x, c[1] + l.y).rotate(l.r).scale(ss).translate(-c[0], -c[1]));
+        this.part(g, 'pouch');
+      }
+    }
+    drawStuffBit(g, H) {
+      // a bunched corner of tissue being pushed into the mouth
+      const b = this.stuffBit;
+      if (!b) return;
+      const u = clamp(b.t / 0.6, 0, 1), m = MS.wad;
+      setT(g, H.translate(MOUTH_S[0] - 14 * (1 - u), MOUTH_S[1] + 5 * (1 - u)).rotate(b.r + u * 30).scale(0.34 * (1 - u * 0.75), 0.3 * (1 - u * 0.75)));
+      g.drawImage(IMG.wad, m.x, m.y, m.w, m.h);
     }
     part(g, name, alpha = 1) {
       const m = MH[name], im = IMG['ham_' + name];
@@ -686,13 +915,22 @@
       } else if (this.paw === 'groom') {
         const a = t * 9;
         pos = far ? [-142 + Math.cos(a) * 6, -92 + Math.sin(a) * 9] : [-136 + Math.cos(a + 1) * 8, -86 + Math.sin(a + 1) * 11];
+      } else if (this.paw === 'comb') {
+        // from behind the ears forward over the cheeks
+        const u = (t * 1.8) % 1, e = u < 0.6 ? u / 0.6 : 1 - (u - 0.6) / 0.4;
+        pos = far ? [lerp(-90, -146, e) + 6, lerp(-130, -88, e) - 4] : [lerp(-96, -154, e), lerp(-124, -82, e)];
+      } else if (this.paw === 'body') {
+        // working down through the chest and belly fur under the bowed head
+        const u = (t * 2.2) % 1, e = Math.sin(u * Math.PI);
+        pos = far ? [-112 + e * 6, -40 + e * 24] : [-122 + e * 8, -34 + e * 30];
       } else if (this.paw === 'glass') {
         pos = far ? [-170, -112] : [-176, -98];
       } else { // hold / stuff
         const s = this.paw === 'stuff' ? Math.sin(t * 13) * 5 : 0;
         pos = far ? [-150 + s, -56] : [-158 + s, -50];
       }
-      const m = (this.paw === 'glass' ? M.body : M.head).translate(pos[0], pos[1]).rotate((this.paw === 'glass' ? -1.9 : -1.25) * DEG);
+      const onBody = this.paw === 'glass';
+      const m = (onBody ? M.body : M.head).translate(pos[0], pos[1]).rotate((this.paw === 'glass' ? -1.9 : this.paw === 'body' ? -0.9 : -1.25) * DEG);
       const name = far ? 'paw_far' : 'paw_near';
       const pv = MH[name].pivot;
       if (!far && this.heldSeed && this.paw === 'hold') {
@@ -704,7 +942,7 @@
     }
     eyeState() {
       const p = this.p;
-      let lid = Math.max(p.eyeLid, Math.min(1, this.petGlow || 0) * 0.55);
+      let lid = Math.max(p.eyeLid, Math.min(1, this.petGlow || 0) * 0.55, this.flapCover * 0.6, clamp(this.pouchVis - 1.1, 0, 1) * 0.8);
       if (this.blink > 0) lid = Math.max(lid, this.blink > 0.15 || this.blink < 0.06 ? 0.55 : 1);
       if (lid > 0.75) return 'closed';
       if (lid > 0.3) return 'half';
@@ -724,16 +962,23 @@
       if (!this.front) {
         const hc = [-110, -92];
         const Hm = M.head.translate(hc[0], hc[1]).scale(tq, 1).translate(-hc[0], -hc[1]);
+        const pv = this.pouchVis;
+        const pp = MH.pouch.pivot;
+        const ps = pv <= 1 ? 0.3 + 0.6 * pv : 0.9 + (pv - 1) * 0.75;
         setT(g, Hm);
         this.part(g, 'head');
-        // pouch
-        const pv = this.pouchVis;
+        if (this.mess.h > 0.02) this.part(g, 'mess_h', Math.min(1, this.mess.h * 1.15));
+        // pouch: smooth when half full, lumpy and lopsided when crammed
         if (pv > 0.03) {
-          const s = pv <= 1 ? 0.3 + 0.6 * pv : 0.9 + (pv - 1) * 0.75;
-          const pp = MH.pouch.pivot;
-          setT(g, Hm.translate(pp[0], pp[1]).scale(s * (1 + Math.sin(this.breathPh) * 0.01), s).translate(-pp[0], -pp[1]));
+          const Pm = Hm.translate(pp[0], pp[1]).rotate(this.asym * 4).scale(ps * (1 + Math.sin(this.breathPh) * 0.01), ps * (1 - Math.max(0, pv - 1) * 0.12)).translate(-pp[0], -pp[1]);
+          this.drawLumps(g, Pm, pv);
+          setT(g, Pm);
           this.part(g, 'pouch', clamp(pv * 6, 0, 1));
+          const lumpy = clamp((pv - 0.45) * 1.6, 0, 1);
+          if (lumpy > 0.02) this.part(g, 'pouch_lumpy', lumpy);
         }
+        if (this.pullVis > 0.02) { setT(g, Hm); this.part(g, 'pull', Math.min(1, this.pullVis)); }
+        this.drawStuffBit(g, Hm);
         setT(g, Hm);
         this.part(g, 'eye_' + this.eyeState());
         if (p.wide > 0.3 && this.eyeState() === 'open') {
@@ -749,6 +994,8 @@
         // nose wiggle + whiskers
         setT(g, Hm);
         this.drawSideWhiskers(g);
+        for (const l of this.lint) if (l.part === 'head') this.drawLint(g, Hm, l.x, l.y, l);
+        if (this.wadVis > 0.02) this.drawWad(g, Hm, false);
       } else {
         const Fm = M.head.translate(FHC[0], FHC[1]).scale(FS * tq, FS);
         // ears
@@ -760,15 +1007,23 @@
         }
         setT(g, Fm);
         this.part(g, 'headF');
+        if (this.mess.h > 0.02) this.part(g, 'mess_hF', Math.min(1, this.mess.h * 1.15));
         const pv = this.pouchVis;
         if (pv > 0.03) {
           const s = pv <= 1 ? 0.3 + 0.6 * pv : 0.9 + (pv - 1) * 0.6;
+          const lumpy = clamp((pv - 0.45) * 1.6, 0, 1);
+          const as = this.asym * clamp(pv, 0, 1);
           for (const sx of [1, -1]) {
+            // lopsided: one cheek is crammed fuller than the other
+            const big = sx > 0 ? 1 : -1;
+            const ss = s * (1 + big * 0.2 * as);
             const pp = MH.pouchF.pivot;
-            setT(g, Fm.scale(sx, 1).translate(pp[0], pp[1]).scale(s, s).translate(-pp[0], -pp[1]));
+            setT(g, Fm.scale(sx, 1).translate(pp[0], pp[1]).rotate(big * as * 5).scale(ss, ss * (1 + big * 0.06 * as)).translate(-pp[0], -pp[1]));
             this.part(g, 'pouchF', clamp(pv * 6, 0, 1));
+            if (lumpy > 0.02) this.part(g, 'pouchF_lumpy', lumpy);
           }
         }
+        if (this.pullVis > 0.02) { setT(g, Fm); this.part(g, 'pullF', Math.min(1, this.pullVis)); }
         const es = this.eyeState();
         setT(g, Fm); this.part(g, 'eyeF_' + es);
         setT(g, Fm.scale(-1, 1)); this.part(g, 'eyeF_' + es);
@@ -778,11 +1033,14 @@
         }
         setT(g, Fm);
         this.drawFrontWhiskers(g);
+        for (const l of this.lint) if (l.part === 'head') this.drawLint(g, Fm, l.fx, l.fy, l);
+        if (this.wadVis > 0.02) this.drawWad(g, Fm, true);
       }
     }
     drawSideWhiskers(g) {
       const p = this.p;
-      const sn = (0.25 + p.sniff) * (1 - p.sleep * 0.8);
+      const wv = this.wadVis;
+      const sn = (0.25 + p.sniff + wv * 0.8) * (1 - p.sleep * 0.8);
       const tw = Math.sin(this.sniffPh) * 0.06 * sn;
       // nose highlight twitch
       g.fillStyle = 'rgba(255,215,220,0.85)';
@@ -791,8 +1049,9 @@
       const roots = [[-160, -76], [-158, -73], [-161, -79], [-157, -70]];
       for (let i = 0; i < 9; i++) {
         const r = roots[i % roots.length];
-        const a = -0.55 + i * 0.13 + tw + Math.sin(this.sniffPh * 0.5 + i) * 0.02 * sn;
-        const L = 46 + ((i * 37) % 19);
+        const a = -0.55 + i * 0.13 + tw + Math.sin(this.sniffPh * 0.5 + i) * 0.02 * sn +
+          wv * ((i < 4 ? -0.5 : 0.45) + Math.sin(this.sniffPh * 1.7 + i) * 0.07);
+        const L = (46 + ((i * 37) % 19)) * (1 - wv * 0.22);
         const ex = r[0] - Math.cos(a) * L, ey = r[1] + Math.sin(a) * L;
         const mx = r[0] - Math.cos(a) * L * 0.5, my = r[1] + Math.sin(a) * L * 0.5 + L * 0.06;
         g.strokeStyle = i % 4 === 3 ? 'rgba(70,50,40,0.45)' : 'rgba(255,255,255,0.75)';
@@ -802,14 +1061,15 @@
     }
     drawFrontWhiskers(g) {
       const p = this.p;
-      const sn = (0.25 + p.sniff) * (1 - p.sleep * 0.8);
+      const wv = this.wadVis;
+      const sn = (0.25 + p.sniff + wv * 0.8) * (1 - p.sleep * 0.8);
       g.fillStyle = 'rgba(255,215,220,0.8)';
       g.beginPath(); g.ellipse(0, 20 + Math.sin(this.sniffPh) * 0.8 * sn, 3.2, 2, 0, 0, TAU); g.fill();
       g.lineCap = 'round';
       for (const s of [-1, 1]) {
         for (let i = 0; i < 7; i++) {
-          const a = -0.42 + i * 0.13 + Math.sin(this.sniffPh + i) * 0.05 * sn;
-          const L = 58 + ((i * 29) % 17);
+          const a = -0.42 + i * 0.13 + Math.sin(this.sniffPh + i) * 0.05 * sn + wv * (i < 3 ? -0.4 : 0.35);
+          const L = (58 + ((i * 29) % 17)) * (1 - wv * 0.2);
           const rx = s * 13, ry = 28 + (i % 3) * 2;
           const ex = rx + s * Math.cos(a) * L, ey = ry + Math.sin(a) * L;
           g.strokeStyle = i % 4 === 3 ? 'rgba(70,50,40,0.45)' : 'rgba(255,255,255,0.8)';
@@ -836,18 +1096,42 @@
         if (turning) { this.moving = false; continue; }
         const heavy = this.pouch > 1.05 ? 0.55 : this.pouch > 0.5 ? 0.8 : 1;
         const hurry = !world.gimmick && world.t > 40 ? 1.4 : 1;
-        const sp = speed * heavy * hurry * (opts.slowEnd && d < 60 ? 0.6 : 1);
+        const blind = this.wadVis > 0.5;
+        const sp = speed * heavy * hurry * (opts.slowEnd && d < 60 ? 0.6 : 1) * (blind ? 0.78 : 1);
         this.speedNow = sp;
         const st = Math.min(d, sp * dt);
         this.x += (dx / d) * st;
         this.y += (dy / d) * st * 0.7;
         this.moving = true;
         this.set({ sniff: 0.6 });
+        if (blind) {
+          // can't see past the tissue: a wobbly line, and every so often stop to peer round it
+          this.y = clamp(this.y + Math.sin(this.walkPh * 0.45) * 26 * dt, GROUND.y0, GROUND.y1);
+          this.blindT -= dt;
+          if (this.blindT < 0 && d > 40) { this.blindT = rand(1.5, 2.4); this.moving = false; yield* this.peerAround(); }
+        }
         if (opts.check && !opts.check()) break;
         stuck += dt;
-        if (stuck > 14) break;
+        if (stuck > 24) break;
       }
       this.moving = false;
+    }
+    *peerAround() {
+      // lift the head to look over the tissue, shake it out of the eyes
+      this.set({ headRot: -0.34, headY: -8, sniff: 1, lift: 0.22 });
+      this.flapV += 5;
+      SFX.sniff(this.x);
+      yield* wait(0.35);
+      for (let i = 0; i < 3; i++) {
+        this.set({ headRot: -0.12 + (i % 2 ? 0.16 : -0.16) });
+        this.flapV += i % 2 ? -5 : 5;
+        yield* wait(0.12);
+      }
+      this.ruffle('h', 0.05);
+      const m = this.mouthWorld();
+      spawnFluff(m.x, m.y - 10, this.y + rand(0, 6), { s: 0.8 * this.k });
+      this.set({ headRot: 0, headY: 0, lift: 0 });
+      yield* wait(0.15);
     }
     *turnTo(dir) {
       this.face(dir);
@@ -877,13 +1161,22 @@
       this.x = NEST.x + 18; this.y = NEST.y + 12; this.dir = 1; this.fx = -1;
       Object.assign(this.p, { sleep: 1, eyeLid: 1, earFold: 1 });
       this.set({ sleep: 1, eyeLid: 1, earFold: 1, sniff: 0 });
+      this.sink = 1; this.sinkT = 1;
       let t = 0;
-      while (t < 4.2 && !this.woken) t += yield;
+      while (t < 3.4 && !this.woken) t += yield;
       this.woken = false;
       yield* this.wakeUp();
+      // bed-head: a quick wash of the face first
+      yield* this.groom(true);
     }
     *wakeUp() {
       this.set({ sleep: 0.6, eyeLid: 0.55, earFold: 0.5 });
+      if (this.sinkT > 0) {
+        // climbing up out of the soft hollow: a little fluff comes up with it
+        this.sinkT = 0;
+        const k = this.k;
+        for (let i = 0; i < 4; i++) spawnFluff(this.x + rand(-90, 90) * k, this.y - rand(20, 60) * k, this.y + rand(-2, 10), { s: rand(0.6, 0.9) * k });
+      }
       yield* wait(0.7);
       this.set({ eyeLid: 0.9 });
       yield* wait(0.25);
@@ -932,11 +1225,11 @@
       const cap = world.gimmick ? 1.0 : 1.6;
       const t = this.nearestTissue();
       if (t && this.pouch < cap - 0.05) { this.task = 'gather'; return this.gather(t); }
-      if (this.pouch > 0.05) { this.task = 'deliver'; return this.deliver(); }
+      if (this.pouch > 0.05 || this.wad) { this.task = 'deliver'; return this.deliver(); }
       const s = this.nearestSeed();
       if (s && Math.random() < 0.7) return this.collectSeed(s);
       const opts = [
-        [this.idleLook(), 3], [this.wander(), 3], [this.groom(), 2], [this.drink(), 1.2], [this.eatBowl(), 1.4],
+        [this.idleLook(), 3], [this.wander(), 3], [this.groom(), 1 + 9 * this.messMax() + this.lint.length * 0.4], [this.drink(), 1.2], [this.eatBowl(), 1.4],
         [this.toGlass(rand(400, 1100)), 1], [this.arrange(), world.gimmick ? 1.4 : 0.3], [this.restInNest(), world.gimmick ? 0.8 : 0],
       ];
       let sum = 0; for (const o of opts) sum += o[1];
@@ -960,17 +1253,65 @@
       yield* this.walkTo(tx, rand(GROUND.y0 + 6, GROUND.y1), rand(120, 170));
       yield* this.sniffAround(rand(0.6, 1.4));
     }
-    *groom() {
+    *groom(quick = false) {
+      this.task = 'groom';
       this.set({ lift: 0.72, headRot: 0.12, pawUp: 1, sniff: 0.2 });
-      this.paw = 'groom';
-      yield* wait(0.4);
+      this.paw = 'groom'; this.pawPh = 0;
+      yield* wait(0.35);
       this.set({ eyeLid: 0.6 });
-      yield* wait(rand(1.6, 2.6));
-      this.set({ eyeLid: 0, headRot: 0.3 });
-      yield* wait(0.6);
+      // 1) wash the face: every pass of the paws smooths the head fur a little
+      const washes = quick ? 3 : 5;
+      for (let i = 0; i < washes; i++) {
+        yield* wait(0.32);
+        this.mess.h = Math.max(0, this.mess.h - 0.12);
+        if (Math.random() < 0.5) this.removeLint('head');
+        if (i % 2) SFX.rustle(this.x, 0.12);
+      }
+      if (!quick) {
+        // 2) comb from behind the ears forward
+        this.paw = 'comb'; this.pawPh = 0;
+        this.set({ eyeLid: 0.8, headRot: 0.2 });
+        for (let i = 0; i < 3; i++) {
+          this.set({ earFold: 0.7 }); yield* wait(0.3);
+          this.set({ earFold: 0 }); yield* wait(0.25);
+          this.mess.h = Math.max(0, this.mess.h - 0.2);
+          this.removeLint('head');
+        }
+        // 3) chest and flanks, patch by patch
+        if (Math.max(this.mess.b0, this.mess.b1, this.mess.b2, this.mess.b3) > 0.06 || this.lint.length) {
+          this.paw = 'body'; this.pawPh = 0;
+          this.set({ lift: 0.55, headRot: -0.85, headY: 10, headX: 16, eyeLid: 0.7, earFold: 0.2 });
+          for (const key of ['b0', 'b3', 'b1', 'b2']) {
+            let n = 0;
+            while (this.mess[key] > 0.05 && n < 4) {
+              n++;
+              this.set({ headY: 16, headRot: -0.95 }); yield* wait(0.22);
+              this.set({ headY: 8, headRot: -0.78 }); yield* wait(0.22);
+              this.mess[key] = Math.max(0, this.mess[key] - (key === 'b1' || key === 'b2' ? 0.17 : 0.24));
+              if (Math.random() < 0.7) this.removeLint('body');
+              if (n % 2) SFX.rustle(this.x, 0.1);
+            }
+          }
+          // 4) a good shake: the last fluff flies off and the coat settles
+          this.paw = 'walk';
+          this.set({ lift: 0, pawUp: 0, headRot: 0, headY: 0, headX: 0, eyeLid: 0.5, earFold: 0 });
+          yield* wait(0.3);
+          yield* this.shake();
+        }
+      }
+      this.set({ eyeLid: 0, headRot: 0.3, earFold: 0 });
+      yield* wait(0.45);
       this.paw = 'walk';
-      this.set({ lift: 0, pawUp: 0, headRot: 0 });
-      yield* wait(0.5);
+      this.set({ lift: 0, pawUp: 0, headRot: 0, headY: 0, headX: 0 });
+      yield* wait(0.4);
+    }
+    *shake() {
+      this.shakeT = 0.6;
+      SFX.rustle(this.x, 0.35);
+      while (this.shakeT > 0) yield;
+      this.shakeT = 0;
+      for (const k of ['b1', 'b2', 'b0', 'b3']) this.mess[k] = Math.max(0, this.mess[k] - 0.32);
+      while (this.removeLint()) { /* everything left flies off */ }
     }
     *drink() {
       const gy = GROUND.y0;
@@ -1057,7 +1398,7 @@
       yield* this.turnTo(dir);
       yield* this.sniffAround(0.6);
       const cap = world.gimmick ? 1.0 : 1.62;
-      let step = world.gimmick ? 0.34 : 0.33;
+      let step = world.gimmick ? 0.34 : 0.41;
       if (!world.gimmick && world.t > 44) step = 0.55;
       while (alive() && this.pouch < cap - 0.02) {
         if (Math.abs(this.x - approachX()) > 30) { yield* this.walkTo(approachX(), t.y + 3, 120, { check: alive }); yield* this.turnTo(this.x < t.x ? 1 : -1); }
@@ -1075,19 +1416,43 @@
         this.set({ headRot: -0.08, lean: 10 });
         const m = this.mouthWorld();
         for (let i = 0; i < 4; i++) flyShred(t.x + rand(-30, 30) * tk, t.y - 12 * tk, m.x, m.y, rand(0.25, 0.4), { arc: rand(10, 40), s: rand(0.45, 0.6) });
-        t.amount = Math.max(0, t.amount - step / (world.gimmick ? 1.0 : 1.62));
+        t.amount = Math.max(0, t.amount - step / (world.gimmick ? 1.25 : 2.0));
         yield* wait(0.3);
-        // stuff into cheeks
+        // stuff into cheeks: the paws push the tissue in, the fur round the mouth is dragged along
         this.set({ lift: 0.42, pawUp: 1, headRot: 0.05, lean: 0, headY: 0 });
         this.paw = 'stuff'; this.pawPh = 0;
+        this.pull = 1;
+        this.stuffBit = { t: 0, sp: (Math.random() * 8) | 0, r: rand(-30, 30) };
         yield* wait(0.25);
         SFX.stuff(this.x);
+        if (this.pouch < 0.05) { this.asym = rand(0.55, 1) * (Math.random() < 0.65 ? 1 : -1); this.lumps = []; }
         this.pouch = Math.min(cap, this.pouch + step);
+        this.addLump();
+        if (this.pouch > 0.9) this.addLump();
+        this.ruffle('h', 0.08);
+        if (Math.random() < 0.45) this.addLint('head');
         this.cargo.push('tissue');
         yield* wait(0.45);
+        this.pull = this.pouch > 0.9 ? 0.45 : 0.2;
         this.paw = 'walk';
         this.set({ lift: 0, pawUp: 0 });
         yield* wait(0.25);
+      }
+      if (alive() && this.pouch >= cap - 0.05 && !this.wad) {
+        // cheeks are full: one more big bunch goes crosswise in the mouth
+        this.set({ headRot: 0.42, lean: -12, headY: 6, sniff: 1 });
+        yield* wait(0.3);
+        SFX.tear(this.x); t.tug = 1; t.tugDir = -this.dir;
+        this.set({ headRot: -0.1, lean: 10, headY: -3 });
+        yield* wait(0.22);
+        SFX.tear(this.x); t.tug = 1;
+        this.set({ headRot: 0.3, lean: -8 });
+        yield* wait(0.2);
+        this.set({ headRot: -0.12, lean: 6, headY: -2 });
+        this.wad = 1; this.pull = 0.8; t.amount = 0; this.flapV = 4; this.blindT = rand(0.8, 1.2);
+        SFX.rustle(this.x, 0.5);
+        yield* wait(0.35);
+        this.set({ headRot: 0, lean: 0, headY: 0 });
       }
       if (world.tissues.includes(t) && t.amount <= 0.05) {
         world.tissues.splice(world.tissues.indexOf(t), 1);
@@ -1105,11 +1470,14 @@
       yield* this.walkTo(fx, NEST.y + 14, 150);
       yield* this.turnTo(-1);
       const first = !world.gimmick;
+      if (this.wad) yield* this.dropWad();
       this.set({ lift: 0.62, headRot: -0.05, pawUp: 1, sniff: 0.4 });
       this.paw = 'push'; this.pawPh = 0;
+      this.pull = 0.6;
+      this.ruffle('h', 0.1);
       yield* wait(0.35);
       const total = this.pouch;
-      const pushes = first ? 5 : 3;
+      const pushes = first ? 4 : 3;
       for (let i = 0; i < pushes; i++) {
         this.pawPh = 0;
         let e = 0, emit = 0;
@@ -1131,7 +1499,7 @@
         if (i % 2 === 0) SFX.rustle(nest.x, 0.6);
         yield* wait(0.12);
       }
-      this.pouch = 0; this.cargo = [];
+      this.pouch = 0; this.cargo = []; this.pull = 0;
       this.paw = 'walk';
       this.set({ lift: 0, pawUp: 0, headRot: 0 });
       if (first) {
@@ -1154,6 +1522,30 @@
         this.deliveries++;
         yield* this.arrange(true);
       }
+    }
+    *dropWad() {
+      // put the bunch down on the nest and nose it into place
+      this.set({ headRot: 0.4, lean: -14, headY: 8, sniff: 1 });
+      yield* wait(0.35);
+      const m = this.mouthWorld();
+      const sp = nest.surfacePoint();
+      const k = this.k;
+      this.wad = 0; this.wadVis = 0; this.pull = 0.2;
+      flyShred(m.x, m.y, sp.x, sp.y, 0.45, {
+        wad: true, arc: 50, s: 0.8 * k,
+        onLand: () => {
+          nest.receive(6); nest.wob = 1; SFX.rustle(nest.x, 0.8);
+          for (let i = 0; i < 3; i++) spawnFluff(sp.x + rand(-20, 20), sp.y - 10, NEST.y + rand(0, 14));
+        },
+      });
+      for (let i = 0; i < 2; i++) {
+        this.set({ headRot: 0.32, lean: -10, headY: 6 }); yield* wait(0.22);
+        this.set({ headRot: 0.05, lean: -2, headY: 0 }); yield* wait(0.22);
+        this.ruffle('h', 0.06);
+        if (Math.random() < 0.6) this.addLint('head');
+      }
+      this.set({ headRot: 0, lean: 0, headY: 0 });
+      yield* wait(0.15);
     }
     *arrange(short) {
       if (nest.stage !== 'dome') { yield* this.sniffAround(1); return; }
@@ -1220,6 +1612,7 @@
       }
       yield* this.groom();
       this.set({ sleep: 1, eyeLid: 1, earFold: 1, sniff: 0, lift: 0, headRot: 0 });
+      this.sinkT = 1;
       this.wakeTaps = 0;
       while (world.sleepy && !this.woken) yield;
       this.woken = false;
@@ -1270,7 +1663,13 @@
     *petted() {
       this.moving = false;
       this.set({ eyeLid: 0.6, squash: 0.05, earFold: 0.35, sniff: 0.2 });
-      while (this.pet > 0) { this.pet -= yield; }
+      while (this.pet > 0) {
+        const dt = yield;
+        this.pet -= dt;
+        // stroking along the coat smooths it a little
+        for (const k of ['b0', 'b1', 'b2']) this.mess[k] = Math.max(0, this.mess[k] - dt * 0.12);
+        if (Math.random() < dt * 0.8) this.removeLint('body');
+      }
       this.set({ eyeLid: 0, squash: 0, earFold: 0 });
       yield* wait(0.3);
     }
@@ -1296,7 +1695,7 @@
   // ------------------------------------------------------------ scene drawing
   function drawRoom(g) {
     // cover the whole visible area with the (blurred) room
-    const sx = Math.max(view.vw / W, view.vh / H, 1);
+    const sx = Math.max(view.bvw / W, view.bvh / H, 1);
     const rw = W * sx, rh = H * sx;
     const rx = 800 - rw / 2 + (view.vw > W ? 0 : 0), ry = Math.min(0, 450 - rh / 2);
     setT(g, new DOMMatrix());
@@ -1443,7 +1842,7 @@
     const n = d.noseWorld();
     BOTTLE.y = n.y - 6; BOTTLE.drinkX = BOTTLE.x - n.x + 4;
     ham = new Hamster();
-    const t = new Tissue(800, 730);
+    const t = new Tissue(930, 730);
     t.var = 0; t.rot = -0.06;
     world.tissues.push(t);
     for (let i = 0; i < 26; i++) world.motes.push({ x: rand(700, 1350), y: rand(80, 620), vx: rand(-4, 4), vy: rand(-3, 3), ph: rand(0, TAU), r: rand(1.2, 2.6) });
@@ -1603,16 +2002,26 @@
     }
     ham.update(dt);
     nest.update(dt);
-    if (view.portrait) {
-      // follow the hamster (or the hint) while no finger is on the screen
-      if (!pointers.size) {
+    if (!pointers.size) {
+      if (view.portrait) {
+        // follow the hamster (or the hint) while no finger is on the screen
         let fx = hint.t >= 0 && hint.target ? hint.target.x : ham.x;
         // keep the nest in view around the big moment
         if (world.gimmick && world.t - world.gimmickT < 10) fx = Math.min(fx, NEST.x + 260);
         view.camX += (fx - view.camX) * Math.min(1, dt * 1.4);
       }
-      applyCam();
+      // a gentle close-up while the hamster does something small (stuffing, carrying, grooming,
+      // waking in the bedding) and nobody is touching; pulls back for the big change and for the hand hint
+      const near = ham.closeupWant() && world.t - world.lastInput > 2.5 && hint.t < 0 &&
+        !(world.gimmick && world.t - world.gimmickT < 7) && !(ham.task === 'deliver' && !world.gimmick && ham.wadVis < 0.5);
+      const zt = near ? (view.portrait ? 1.2 : 1.3) : 1;
+      view.zoom += (zt - view.zoom) * Math.min(1, dt * (zt > view.zoom ? 0.6 : 1.4));
+      const k = ham.k;
+      const fx = ham.x + ham.dir * 50 * k, fy = ham.y - 95 * k;
+      view.zx += (fx - view.zx) * Math.min(1, dt * 1.6);
+      view.zy += (fy - view.zy) * Math.min(1, dt * 1.6);
     }
+    applyCam();
     for (const t of world.tissues) t.update(dt);
     for (const s of world.seeds) s.update(dt);
     updateParts(dt);
@@ -1667,6 +2076,7 @@
     for (const t of world.tissues) if (t.state === 'floor') items.push({ y: t.y, d: (g) => t.draw(g) });
     for (const s of world.seeds) items.push({ y: s.floor - 0.1, d: (g) => s.draw(g) });
     if (!ham.inNest) items.push({ y: ham.y + 0.2, d: (g) => ham.draw(g) });
+    if (!ham.inNest && ham.sink > 0.02) items.push({ y: ham.y + 0.3, d: (g) => ham.drawCradle(g) });
     items.sort((a, b) => a.y - b.y);
     drawParts(ctx, false);
     for (const it of items) it.d(ctx);
@@ -1706,6 +2116,7 @@
     setT(g, new DOMMatrix());
     g.beginPath(); g.ellipse(hw.x, hw.y + 4, hw.rx * 1.02, hw.ry * 1.02, 0, 0, TAU); g.clip();
     ham.draw(g);
+    if (ham.sink > 0.02) ham.drawCradle(g);
     g.restore();
   }
   function drawLight(g) {
@@ -1763,7 +2174,7 @@
     const dt = Math.min(0.05, (ts - last) / 1000 || 0.016);
     last = ts;
     if (running) {
-      update(dt);
+      if (!window.__h06.paused) update(dt);
       render();
     } else {
       drawLoading();
@@ -1784,7 +2195,7 @@
   }
   // debug hooks for automated screenshots (no visible effect)
   window.__h06 = {
-    world, nest, get ham() { return ham; },
+    world, nest, view, get ham() { return ham; },
     skip(t) { const step = 1 / 60; for (let i = 0; i < t / step; i++) update(step); },
     tapBox() { popTissue(null); }, render,
   };

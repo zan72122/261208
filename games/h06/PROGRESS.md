@@ -21,15 +21,16 @@
 
 | 時刻 | できごと |
 | --- | --- |
-| 0 秒 | すのもとの上でまるくなって寝ている（呼吸で体がふくらむ・ヒゲや耳が動く） |
-| 約 3 秒 | 起きて、こちらを向いて大あくび → のび |
-| 約 10 秒 | 床のティッシュを見つけ、においをかいで噛みちぎり、ほお袋に詰めはじめる |
-| 約 22 秒 | ほっぺが肩までパンパン（大げさだけど本物と同じしくみ） |
-| 約 26 秒 | 巣の前で立ち上がり、前足でほお袋を押してティッシュを「ぷぷぷっ」と吐き出す |
-| **約 28.5 秒** | **ぺったんこの巣が、ふわふわの大きなドームに「ぽふん」とふくらむ**（ハムスターもびっくりして跳ねる） |
-| 約 33 秒 | 巣の入口から顔だけ出してこちらをのぞく |
+| 0 秒 | すのもとの綿に体が沈み込んで寝ている（呼吸で体がふくらむ・ヒゲや耳が動く・寝ぐせの毛） |
+| 約 3.5 秒 | 起きて体を持ち上げ、こちらを向いて大あくび → のび → 寝ぐせの顔をさっと洗う |
+| 約 15 秒 | 床のティッシュを噛みちぎり、ほお袋に押し込む（口の周りの毛が引っぱられる） |
+| 約 21.5 秒 | ほっぺが肩までパンパン。左右ちがう形にでこぼこ膨らんだ不格好な顔 |
+| 約 23 秒 | さらに丸めたティッシュを口にくわえ、目の前がふさがったまま、ときどき首をのばしてのぞきながら運ぶ |
+| 約 29.5 秒 | 巣の前で立ち上がり、前足でほお袋を押してティッシュを吐き出す |
+| **約 33.6 秒** | **ぺったんこの巣が、ふわふわの大きなドームに「ぽふん」とふくらむ**（ハムスターもびっくりして跳ねる） |
+| 約 38 秒 | 巣の入口から顔だけ出してこちらをのぞく → 綿まみれで出てきて毛づくろい |
 
-- 画面をめちゃくちゃに連打した場合でも、大変化は 33〜43 秒の間に起きることを確認しました（`tools/stress.js`）。
+- 画面をめちゃくちゃに連打した場合でも、大変化は 38〜44 秒の間に起きることを確認しました（`tools/stress.js`）。
 - 46 秒をすぎても材料がない場合は、ティッシュ箱から自動で1枚ぽんと出て、必ず60秒以内に大変化が起きます。
 
 ### さわるとどうなるか（タップとドラッグだけ・正確さ不要・失敗なし）
@@ -88,11 +89,13 @@ Python（numpy / scipy / pycairo / Pillow）による **手続き的レンダリ
   の順で生成。ゲーム側でパーツを組み合わせて呼吸・まばたき・首振り・歩き・立ち上がり・ほお袋のふくらみを動かす
 - 巣・ティッシュ・床材：小さなかけらを積み重ねた高さマップから陰影をつけて生成
 - 部屋（昼／夜）、机、ボトル、エサ皿、種、ティッシュ箱も同様に生成
+- 毛の乱れ・引っぱられた毛・でこぼこのほお袋・くわえたティッシュ・綿くず・抜け毛は、ハムスターの立体形状と毛流れを使って
+  同じ毛描画で重ね用の画像として生成（`tools/gen_texture.py`）
 - 生成結果の一覧は `shots/gen_*.png`
 
 再生成する場合（任意）：
 ```
-python3 tools/gen_hamster.py && python3 tools/gen_scene.py && python3 tools/build_manifest.py
+cd tools && python3 gen_hamster.py && python3 gen_scene.py && python3 gen_texture.py && cd .. && python3 tools/build_manifest.py
 ```
 
 ---
@@ -104,6 +107,13 @@ python3 tools/gen_hamster.py && python3 tools/gen_scene.py && python3 tools/buil
 - `game.js` — ゲーム本体（描画・ハムスターの行動・巣・ティッシュ・入力・効果音の合成・昼夜）
 - `assets/manifest.js` — パーツ配置データ（`file://` で開けるよう JS として埋め込み）
 - `assets/ham_*.png` — ハムスターのパーツ画像（body, head, headF, eye_* , eyeF_*, ear_near/far, paw_near/far, foot_near/far, pouch, pouchF, mouth）
+- `assets/ham_mess_b0-3.png`, `assets/ham_mess_h.png`, `assets/ham_mess_hF.png` — 毛の乱れ（寝ぐせ・はね毛・分け目）の重ね画像
+- `assets/ham_pull.png`, `assets/ham_pullF.png` — 頬張るときに口へ引っぱられる毛
+- `assets/ham_pouch_lumpy.png`, `assets/ham_pouchF_lumpy.png` — 中身がでこぼこ透けるほお袋
+- `assets/ham_sheen.png` — 毛づくろい後の毛のつや
+- `assets/wad.png`, `assets/wad_flap.png` — 口にくわえた丸めたティッシュと、目の前にかぶさるひらひら
+- `assets/lint0-5.png`, `assets/hair0-2.png` — 体につく綿くず・巣に混ざる抜け毛
+- `assets/cradle.png` — 寝ている体が沈み込む綿のくぼみ
 - `assets/nest_flat.png`, `assets/nest_dome.png`, `assets/nest_inner.png` — 巣（変化前／変化後／中）
 - `assets/tissue_flat0.png`, `assets/tissue_flat1.png`, `assets/tissue_air.png`, `assets/tissue_box.png`, `assets/tissue_pop.png`, `assets/shred0-7.png` — ティッシュとちぎれた切れはし
 - `assets/bottle.png`, `assets/bowl.png`, `assets/seed.png` — 給水ボトル・エサ皿・ひまわりの種
@@ -120,22 +130,80 @@ python3 tools/gen_hamster.py && python3 tools/gen_scene.py && python3 tools/buil
 - `tools/interact.js` — タップ・ドラッグ・なでる操作を自動で行う確認
 - `tools/behave.js` — 各行動（飲む・食べる・毛づくろい等）を強制して確認
 - `tools/stress.js` — ランダム連打テスト（エラーがないこと・大変化の時刻）
+- `tools/gen_texture.py` — 毛の乱れ・引っぱられた毛・でこぼこのほお袋・くわえたティッシュ・綿くず・抜け毛・寝床のくぼみの生成（追加指示対応）
+- `tools/closeup.js` — ハムスターの寄りスクリーンショット
+- `tools/poses.js` — 特定の瞬間（頬張り・運搬・毛づくろい各段階・巣で寝る等）まで進めて寄りで撮影
 
 ### 生成画像・確認スクリーンショット（`shots/`）
-- `gen_hamster_preview.png`, `gen_parts_sheet.png`, `gen_scene_preview.png` — 生成したアセットのプレビュー
+- `gen_hamster_preview.png`, `gen_parts_sheet.png`, `gen_scene_preview.png`, `gen_texture_sheet.png` — 生成したアセットのプレビュー
 - `play_before_after_nest.jpg` — 大変化の前後比較（ぺったんこの巣 → ふわふわドーム）
-- `play_sequence_no_input_0-33s.jpg` — 何もさわらないときの 0〜33 秒の流れ
-- `play_t22_cheeks_full.jpg`, `play_t27_unloading.jpg`, `play_t30_fluffy_nest.jpg`, `play_t33_peek.jpg`
+- `play_sequence_no_input_0-38s.jpg` — 何もさわらないときの 0〜38 秒の流れ
+- `play_t22_cheeks_full.jpg`, `play_t25_carry_wad.jpg`, `play_t28_unloading.jpg`, `play_t33_fluffy_nest.jpg`, `play_t38_peek.jpg`
 - `touch_box_tissue_flying.jpg`, `touch_drag_tissue.jpg`, `touch_bowl_seeds.jpg`, `touch_petting.jpg` — さわったときの反応
 - `behave_carry.jpg`, `behave_drink.jpg`, `behave_eat.jpg`, `behave_groom.jpg`, `behave_glass.jpg` — 自分で行う行動
 - `world_night.jpg`, `world_nap_in_nest.jpg` — 夜とお昼寝
 - `layout_4x3.jpg`, `layout_phone_landscape.jpg`, `layout_phone_portrait.jpg` — 画面比率ごとの表示
 - `check_gimmick_sequence_v1.png` — 開発途中の大変化シーケンス確認
+- `presence_01〜15_*.jpg`, `presence_groom_progress_messy_to_tidy.jpg`, `presence_overview.jpg` — 追加指示対応の寄り写真（下の表）
 
 ---
 
 ## 動作確認
 
 - Chromium（Playwright）で 16:9 / 4:3 / スマホ横 / スマホ縦 を表示確認
-- 何もしない状態で約 28.5 秒に大変化、連打テスト4回で 33〜43 秒に大変化、いずれもコンソールエラーなし
+- 何もしない状態で約 33.6 秒に大変化、連打テスト4回で 38.7〜43.7 秒に大変化、いずれもコンソールエラーなし
 - タップ・ドラッグ・なでる・夜・朝・お昼寝・起こす までの一連の自動操作でエラーなし
+- 追加指示対応後に `tools/poses.js`（15場面）・`tools/interact.js`・`tools/behave.js`・`tools/stress.js` を再実行し、すべてエラーなし
+
+---
+
+## 追加指示対応：完了
+
+【追加指示：ハムスターの存在感を上げる】に対応しました。遊び方・文字なし・タップとドラッグだけ・失敗なし等の共通枠はそのまま、
+変更は `games/h06/` の中だけです。
+
+### 口いっぱいの不格好さ
+- ティッシュを噛みちぎって押し込むたびに、**口の周りの毛が口の方へ引っぱられ**（毛の根元が寄ってしわになる）、
+  口元にティッシュの端がのぞく。押し込み終わると毛はゆっくり戻る
+- ほお袋は **左右ちがう大きさ・でこぼこ** に膨らむ。中に詰めたティッシュのかたまりが袋の上や後ろの輪郭にぽこぽこ浮き出て、
+  パンパンになると頬の肉に押されて目が細くなる。正面を向くと左右非対称の「不格好な顔」がよくわかる
+
+### 運ぶときは巣材が視界をじゃまする
+- ほお袋がいっぱいになると、さらに丸めたティッシュを **口にくわえて** 運ぶ。ひらひらの端が目の前にかぶさり、
+  歩くたびにゆれて目が隠れる（まぶたも半分閉じる）
+- 前が見えないので **歩みがゆっくり・少しよろよろ** になり、ときどき立ち止まって首をのばし、ティッシュの上からのぞいて方向を確かめる
+- **鼻とヒゲがティッシュに押されて曲がり**、こすれた顔の毛が乱れ、綿くずが顔や体にくっつく
+
+### 巣の中では毛と綿が混ざる・寝ると沈む
+- 巣にいる間・寝ている間は、体の毛が巣材にこすれて乱れ、**ティッシュの綿くずが毛にからみつく**
+- 逆に **金色の抜け毛が巣材の中に少しずつ混ざっていく**（ドームの内側・入口のふち・ぺったんこの巣の上に残る）
+- 寝ると体が下がって **綿のくぼみに沈み込み**、ちぎれたティッシュが背中にかぶさる。起きると体を持ち上げ、綿がふわっと舞う
+
+### 毛づくろいで少しずつ整う
+- 毛の乱れは体の場所（頭・肩・背中・腰・お尻）ごとに持っていて、乱れているほど毛づくろいをしたくなる
+- 毛づくろいは段階的：**① 顔を洗う → ② 耳から頬へとかす → ③ 首を曲げて肩・脇腹・背中・お尻を前足でなでつける → ④ ぶるぶるっと体をふる**。
+  なでた場所から順に寝ぐせ・はね毛が消え、綿くずが1つずつ落ち、最後のぶるぶるで残りが飛ぶ
+- 整うほど毛に **つや**（光の帯）が出る。巣に入ったり運んだりするとまた乱れるので、その繰り返しが見られる
+- 子どもがなでた場所も毛が整い、綿くずが落ちる
+
+### 見えやすくする工夫
+- 何もさわらずハムスターが頬張り・くわえ・毛づくろいなど細かいことをしているときは、カメラがそっと寄る（大変化の瞬間や指の絵が出るときは引く）
+- ちぎれたティッシュの切れはしは、細長い形が虫のように見えないよう、平たい紙片の形に作り直した
+
+### 追加したスクリーンショット（`shots/presence_*`）
+| ファイル | 内容 |
+| --- | --- |
+| `presence_01_sleep_sunk_in_bedding.jpg` | 綿のくぼみに沈み込んで寝ている |
+| `presence_02_stuffing_fur_pulled.jpg` | 押し込むときに口の周りの毛が引っぱられる |
+| `presence_03_cheeks_lumpy_side.jpg` | 横から：でこぼこに膨れたほお袋 |
+| `presence_04_cheeks_lopsided_wad_front.jpg` | 正面：左右ちがう頬と、くわえたティッシュ |
+| `presence_05_wad_in_eye_walking.jpg` | ティッシュの端が目にかぶさったまま歩く |
+| `presence_06_wad_peer_over.jpg` | 首をのばしてティッシュの上からのぞく |
+| `presence_07_unloading.jpg` | 前足で押し出す |
+| `presence_08_after_nest_fur_and_fluff.jpg` | 巣から出てきた直後：乱れた毛と綿くず |
+| `presence_09〜13_*.jpg` | 毛づくろいの各段階（顔 → 耳 → 胸・肩 → 脇腹 → ぶるぶる） |
+| `presence_14_groomed_glossy.jpg` | 整ってつやの出た毛 |
+| `presence_15_sleep_in_dome.jpg` | ドームの中で巣材に埋もれて眠る |
+| `presence_groom_progress_messy_to_tidy.jpg` | 乱れた毛 → 整った毛 の5段階 |
+| `presence_overview.jpg` | 上記の一覧 |
+| `play_t25_carry_wad.jpg` | 通常プレイ中、くわえて運んでいる場面 |

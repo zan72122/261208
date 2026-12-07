@@ -383,51 +383,45 @@ def tissue_sheet(name, w, h, seed, flat=True):
 
 
 def shred(name, L, Wd, seed):
-    """a torn strip of tissue."""
+    """a torn scrap of tissue: flat, ragged-edged, softly creased paper
+    (kept short and wide so it always reads as paper, never as anything alive)."""
     sc = 2.0
-    pad = 6
+    pad = 8
     rr = rng(seed)
-    W, H = int((L + 2 * pad) * sc), int((Wd + 2 * pad + 8) * sc)
-    s, c = ctx_for(W, H, sc, -pad, -pad - 4)
-    # centreline with curl
-    n = 12
-    bend = rr.uniform(-0.6, 0.6)
-    pts_top, pts_bot = [], []
-    for i in range(n + 1):
-        t = i / n
-        x = t * L
-        yc = Wd / 2 + math.sin(t * math.pi) * bend * 6 + math.sin(t * 7 + seed) * 1.2
-        hw = Wd / 2 * (0.75 + 0.35 * math.sin(t * math.pi)) * (1 + rr.uniform(-0.25, 0.25))
-        if i in (0, n):
-            hw *= 0.7
-        pts_top.append((x, yc - hw))
-        pts_bot.append((x, yc + hw + rr.uniform(-0.6, 0.6)))
-    c.new_path()
-    c.move_to(*pts_top[0])
-    for p in pts_top[1:]:
-        c.line_to(p[0] + rr.uniform(-0.4, 0.4), p[1] + rr.uniform(-0.5, 0.5))
-    for p in reversed(pts_bot):
-        c.line_to(p[0] + rr.uniform(-0.4, 0.4), p[1] + rr.uniform(-0.5, 0.5))
-    c.close_path()
-    g = cairo.LinearGradient(0, -2, 0, Wd + 4)
-    g.add_color_stop_rgba(0, 1, 1, 1, 0.97)
-    g.add_color_stop_rgba(0.55, 0.95, 0.95, 0.96, 0.97)
-    g.add_color_stop_rgba(1, 0.80, 0.80, 0.83, 0.97)
-    c.set_source(g)
-    c.fill_preserve()
-    c.set_source_rgba(0.72, 0.72, 0.76, 0.45)
-    c.set_line_width(0.5)
-    c.stroke()
-    # creases
-    for k in range(3):
-        x = rr.uniform(0.15, 0.85) * L
-        c.set_source_rgba(0.75, 0.75, 0.8, 0.35)
-        c.set_line_width(0.6)
-        c.move_to(x, 0)
-        c.line_to(x + rr.uniform(-3, 3), Wd + 2)
-        c.stroke()
-    s.flush()
-    rgba = surface_to_rgba(s)
+    W, H = int((L + 2 * pad) * sc), int((L + 2 * pad) * sc)
+    g = Grid(W, H, W / 2, H / 2, sc)
+    X, Y = g.X, g.Y
+    a = rr.uniform(0, math.pi)
+    Xr = X * math.cos(a) + Y * math.sin(a)
+    Yr = -X * math.sin(a) + Y * math.cos(a)
+    skew = rr.uniform(-0.35, 0.35)
+    Xs = Xr - Yr * skew
+    rag = noise(X.shape, 1.6 * sc, seed + 1) * 2.2 + noise(X.shape, 0.6 * sc, seed + 2) * 0.8
+    # irregular torn polygon: a box with one or two corners torn off
+    sdf = np.maximum(np.abs(Xs) - L / 2, np.abs(Yr) - Wd / 2)
+    for k in range(2):
+        ca = rr.uniform(0, 2 * math.pi)
+        cx, cy = math.cos(ca) * L * 0.5, math.sin(ca) * Wd * 0.5
+        sdf = np.maximum(sdf, -(np.sqrt((Xs - cx) ** 2 + (Yr - cy) ** 2) - rr.uniform(3, 6)))
+    sdf = sdf + rag
+    # low relief: a fold line or two and fine crinkle, lit flat (paper, not a tube)
+    fa = rr.uniform(0, math.pi)
+    fold = -np.abs(Xs * math.cos(fa) + Yr * math.sin(fa) - rr.uniform(-4, 4)) * 0.12
+    crin = -np.abs(noise(X.shape, 2.4 * sc, seed + 3)) * 0.5
+    hf = ndimage.gaussian_filter(fold + crin + 0.6 * smoothstep(0, -6, sdf), 0.8)
+    gy, gx = np.gradient(hf)
+    k = 7.0
+    nx, ny, nz = -gx * k, -gy * k, np.ones_like(hf)
+    l = np.sqrt(nx * nx + ny * ny + nz * nz)
+    Ld = np.array([-0.45, -0.65, 0.62])
+    Ld /= np.linalg.norm(Ld)
+    diff = np.clip((nx * Ld[0] + ny * Ld[1] + nz * Ld[2]) / l, 0, 1)
+    shade = 0.84 + 0.2 * diff
+    col = np.stack([shade * 0.99, shade * 0.99, shade * 1.0], -1)
+    al = smoothstep(0.7, -0.7, sdf) * 0.97
+    rgba = np.concatenate([np.clip(col, 0, 1), al[..., None]], -1)
+    fz = fibre_fuzz(g, sdf, seed + 5, density=0.3, length=3.5, width=0.4, band=2.0, alpha=0.7)
+    rgba = over(rgba, fz)
     x, y, ww, hh = trim_save(rgba, os.path.join(OUT, f"{name}.png"))
     MAN[name] = dict(w=ww / sc, h=hh / sc)
 
@@ -958,7 +952,7 @@ if __name__ == "__main__":
         tissue_sheet("tissue_flat1", 140, 80, 202)
         tissue_sheet("tissue_air", 130, 118, 303)
         for i in range(8):
-            shred(f"shred{i}", 30 + (i % 4) * 7, 8 + (i % 3) * 2, 400 + i)
+            shred(f"shred{i}", 22 + (i % 4) * 4, 13 + (i % 3) * 3, 400 + i)
     if A or "nest" in which:
         nest_dome()
         nest_flat()
