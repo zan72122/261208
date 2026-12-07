@@ -45,7 +45,9 @@ const SRC = {
   earFar: 'ham_ear_far.png', footF: 'ham_foot_front.png', footH: 'ham_foot_hind.png',
   nose: 'ham_nose.png', floor: 'floor.jpg', bedding: 'bedding.png', seed0: 'seed0.png',
   seed1: 'seed1.png', seed2: 'seed2.png', moon: 'moon.png', fabric: 'fabric.jpg',
-  rug: 'rug.jpg', wall: 'wall.jpg'
+  rug: 'rug.jpg', wall: 'wall.jpg',
+  sleek: 'ham_body_sleek.png', rimBF: 'ham_rim_body_f.png', rimBB: 'ham_rim_body_b.png',
+  rimHF: 'ham_rim_head_f.png', rimHB: 'ham_rim_head_b.png'
 };
 function loadAll(cb) {
   const keys = Object.keys(SRC); let n = keys.length;
@@ -174,12 +176,7 @@ function noise(t0, dur, { type = 'bandpass', f = 2000, q = 1, g = 0.1, att = 0.0
 const now = () => AU.c ? AU.c.currentTime : 0;
 const SFX = {
   tap() { const t = now(); tone(1250, t, 0.08, { g: 0.035, to: 1650 }); },
-  step(surface) {
-    const t = now();
-    if (surface === 'bed') noise(t, 0.07, { f: 3200, q: 0.8, g: 0.035 });
-    else if (surface === 'rug') noise(t, 0.04, { type: 'lowpass', f: 700, g: 0.03 });
-    else noise(t, 0.03, { type: 'lowpass', f: 1500, g: 0.03 });
-  },
+  shake() { const t = now(); for (let i = 0; i < 8; i++) noise(t + i * 0.1 + rnd(0, 0.02), 0.075, { f: rnd(2200, 3000), q: 0.6, g: 0.022 * (1 - i / 10) }); },
   sniff() { const t = now(); for (let i = 0; i < 3; i++) noise(t + i * 0.09, 0.05, { f: 4500, q: 1.5, g: 0.02 }); },
   stretch(d) { const t = now(); tone(240, t, d, { type: 'triangle', g: 0.05, to: 520, att: 0.2, vib: 14 }); },
   pop() { const t = now(); tone(880, t, 0.16, { g: 0.22, to: 260 }); tone(520, t + 0.07, 0.35, { g: 0.09, to: 700, vib: 30 }); noise(t, 0.03, { f: 1800, g: 0.05 }); },
@@ -235,8 +232,11 @@ const HAM = {
   headRot: 0, headDX: 0, headDY: 0, lookUp: 0, headWob: 0,
   rear: 0, groom: 0, eat: 0, holdSeed: 0, sniff: 0, earBack: 0,
   cheek: 0, cheekVis: 0, cheekV: 0,
-  eyeOpen: 1, blinkT: 2.2, earTw: 0, earT: 3, breath: 0, breathRate: 1.7,
+  eyeOpen: 1, blinkT: 2.2, earTw: 0, earT: 3, breath: 0, breathRate: 1.3, breathAmp: 0.03, exert: 0,
   hidden: 0, inTube: false, underBoard: false,
+  // fur state: sleekMem = coat still combed flat after a squeeze, ruff = fur rubbed up (belly / back)
+  sleekMem: 0, ruff: new Float32Array(22), ruffTop: new Float32Array(22),
+  shake: 0, shakePh: 0, fluff: 0, whisk: 0, focus: 0, focusAmt: 0, stillT: 0,
   task: null, locked: false, pending: null, idleT: 0, nextAuto: 3, stepAcc: 0,
 };
 let DT = 0, T = 0, lastInput = -100, started = false, introDone = false, firstInput = false;
@@ -289,13 +289,8 @@ function* walkTo(tx, opts = {}) {
   }
 }
 function gait(step) {
-  const h = HAM;
-  const before = h.phase;
-  h.phase += step / 3.0 * Math.PI;
-  if (Math.floor(before / Math.PI) !== Math.floor(h.phase / Math.PI)) {
-    const surf = h.inCage ? 'bed' : (h.x > RUG.x0 && h.x < RUG.x1 ? 'rug' : 'floor');
-    SFX.step(surf);
-  }
+  // silent, soft-padded steps: only the legs move, no footstep sounds
+  HAM.phase += step / 3.0 * Math.PI;
 }
 
 function* eatSeed(s) {
@@ -328,8 +323,9 @@ function* squeezeBars(dir) {
     h.stretch = 1 + 1.6 * e;
     h.pinch = 0.3 * ss(0.05, 0.3, t);
     h.headWob = Math.sin(t * 40) * 0.03 * (1 - t);
-    h.earBack = 1; h.sniff = 0.6;
+    h.earBack = 1; h.sniff = 0.6; h.whisk = 1;
     h.walkAmt = 0.6; h.phase += DT * 9;
+    if (t > 0.15) rub(h.ruff, BX, DT * 1.5);
   });
   const s0 = h.stretch, nose0 = noseX();
   yield* tween(1.35, t => {
@@ -338,8 +334,9 @@ function* squeezeBars(dir) {
     h.x = nose0 + dir * 3.6 * e - dir * noseOffFor(h.stretch);
     h.pinch = 0.3 * (1 - ss(0.78, 0.98, t));
     h.earBack = 1; h.walkAmt = 0.7; h.phase += DT * 11;
+    rub(h.ruff, BX, DT * 2.8);
   });
-  h.pinch = 0;
+  h.pinch = 0; h.sleekMem = 0.8; h.exert = 1;
   SFX.pop();
   const sp = P(BX + dir * 3, h.y - 4, LANE);
   sparkle(sp[0], sp[1], 10);
@@ -353,6 +350,7 @@ function* squeezeBars(dir) {
     yield* tween(0.25, t => { h.flat = 1 - 0.12 * Math.sin(t * Math.PI); });
   }
   h.locked = false;
+  yield* shakeOff();
 }
 
 function* tubeThrough(dir) {
@@ -370,12 +368,13 @@ function* tubeThrough(dir) {
     kn -= DT; if (kn <= 0) { SFX.knock(); kn = rnd(0.22, 0.38); }
     yield;
   }
-  h.inTube = false;
+  h.inTube = false; h.sleekMem = 0.65; h.exert = Math.max(h.exert, 0.7);
   SFX.pop();
   const sp = P(dir > 0 ? TUBE.x1 + 1 : TUBE.x0 - 1, -3, LANE); sparkle(sp[0], sp[1], 7);
   yield* tween(0.55, t => { const e = easeOut(t); h.flat = lerp(0.54, 1, e) + 0.1 * spring(t, 2, 5); h.stretch = lerp(1.4, 1, e) - 0.06 * spring(t, 2, 5); h.earBack = 1 - t; });
   h.flat = 1; h.stretch = 1;
   h.locked = false;
+  yield* shakeOff();
 }
 
 function* underBoard(dir) {
@@ -385,16 +384,59 @@ function* underBoard(dir) {
   yield* tween(0.45, t => { h.sniff = 1; h.headRot = 0.12 * t; });
   yield* tween(0.4, t => { h.flat = lerp(1, 0.44, ease(t)); h.stretch = lerp(1, 1.5, ease(t)); h.earBack = t; h.x += dir * DT * 5; });
   h.underBoard = true;
+  const edge = dir > 0 ? BOARD.x0 : BOARD.x1;
   while ((exitX - h.x) * dir > 0) {
-    h.flat = 0.44; h.stretch = 1.5; h.earBack = 1; h.headRot = 0.05;
+    h.flat = 0.44; h.stretch = 1.5; h.earBack = 1; h.headRot = 0.05; h.whisk = 1;
     const st = 12 * DT; h.x += dir * st; h.walkAmt = 1; h.phase += st / 2.2 * Math.PI;
+    rub(h.ruffTop, edge, DT * 6);
     yield;
   }
-  h.underBoard = false;
+  h.underBoard = false; h.sleekMem = 0.7; h.exert = Math.max(h.exert, 0.8);
   SFX.pop();
   yield* tween(0.55, t => { const e = easeOut(t); h.flat = lerp(0.44, 1, e) + 0.1 * spring(t, 2, 5); h.stretch = lerp(1.5, 1, e); h.earBack = 1 - t; });
   h.flat = 1; h.stretch = 1;
   h.locked = false;
+  yield* shakeOff();
+}
+
+// ------------------------------------------------ fur: rubbing and shaking it back into shape
+const NB = 22, RB0 = 80, RBW = 20;           // ruff bins along the body (sprite x 80..520)
+function bodyLocalAt(worldX) {
+  // undeformed sprite x of the body point that is currently at world x
+  const h = HAM, lx = ANCH + (worldX - h.x) * SPX * h.dir;
+  if (lx <= sdx[0]) return lx;
+  if (lx >= sdx[NS]) return X1 + (lx - sdx[NS]);
+  let i = 0; while (i < NS - 1 && sdx[i + 1] < lx) i++;
+  return X0 + (i + (lx - sdx[i]) / Math.max(1e-3, sdx[i + 1] - sdx[i])) * DXS;
+}
+function rub(arr, worldX, amt) {
+  const b = (bodyLocalAt(worldX) - RB0) / RBW, j0 = Math.floor(b);
+  for (let j = j0 - 1; j <= j0 + 1; j++) if (j >= 0 && j < NB) arr[j] = Math.min(1, arr[j] + amt * (j === j0 ? 1 : 0.45));
+}
+function* shakeOff() {
+  const h = HAM; h.locked = true;
+  yield* wait(0.12);
+  SFX.shake();
+  const r0 = Float32Array.from(h.ruff), t0 = Float32Array.from(h.ruffTop), s0 = h.sleekMem;
+  yield* tween(0.95, t => {
+    const env = Math.sin(Math.min(1, t * 5) * Math.PI / 2) * (1 - ss(0.6, 1, t));
+    h.shake = env; h.shakePh += DT * TAU * 9.5;
+    h.fluff = Math.sin(t * Math.PI);
+    h.eyeOpen = Math.min(h.eyeOpen, 0.4); h.earBack = 0.5 * env;
+    const k = 1 - ss(0.15, 0.85, t);
+    for (let i = 0; i < NB; i++) { h.ruff[i] = r0[i] * k; h.ruffTop[i] = t0[i] * k; }
+    h.sleekMem = s0 * k;
+    if (Math.random() < DT * 9 * env) flingFluff();
+  });
+  h.shake = 0; h.fluff = 0; h.ruff.fill(0); h.ruffTop.fill(0); h.sleekMem = 0;
+  h.locked = false;
+  if (!h.pending) yield* groom(0.9);
+}
+function flingFluff() {
+  // a loose hair / speck of bedding flicked off the coat
+  const h = HAM, u = rnd(-6, 3);
+  const [x, y] = P(h.x + u * h.dir, h.y - rnd(4.6, 5.4), h.z);
+  parts.push({ x, y, vx: rnd(-10, 10), vy: rnd(-12, -6), t: 0, life: rnd(0.8, 1.3), s: rnd(0.16, 0.3), col: '230,200,150', kind: 'fluff', a: rnd(0, TAU) });
 }
 
 // next obstacle between the hamster and target (1-D path along the lane)
@@ -442,6 +484,15 @@ function* sniffAround(d = 1.6) {
   const h = HAM; SFX.sniff();
   const up = rnd(0.05, 0.25);
   yield* tween(d, t => { h.sniff = 1; h.lookUp = up * Math.sin(t * Math.PI); h.headDX = Math.sin(t * Math.PI * 5) * 2; });
+}
+function* sniffBars() {
+  // nose up to the cage wall: the whiskers touch the bars and bend
+  const h = HAM;
+  yield* walkTo(CAGE.x1 - NOSE_OFF - 1.1, { slow: true, noEat: true });
+  yield* faceDir(1);
+  SFX.sniff();
+  yield* tween(1.6, t => { h.sniff = 1; h.whisk = 1; h.headDX = Math.max(0, Math.sin(t * Math.PI * 2.5)) * 10; h.lookUp = 0.08 * Math.sin(t * Math.PI); });
+  yield* tween(0.6, t => { h.headDX = 0; h.sniff = 1 - t; });
 }
 function* rearUp() {
   const h = HAM; h.locked = true; SFX.squeak();
@@ -497,7 +548,7 @@ function* runWheel(dur) {
   h.locked = true;
   WHEEL.spd = 0;
   yield* tween(0.5, t2 => { h.z = lerp((WHEEL.zf + WHEEL.zb) / 2, LANE, t2); h.y = lerp(yIn, y0, t2) - Math.sin(t2 * Math.PI) * 3; });
-  h.inWheel = false; h.z = LANE; h.y = y0;
+  h.inWheel = false; h.z = LANE; h.y = y0; h.exert = 1;
   h.locked = false;
 }
 function* nudgeBall() {
@@ -512,8 +563,11 @@ function* nudgeBall() {
 }
 function* visitBag() {
   const h = HAM;
-  yield* goTo(BAG.x - 2);
+  // the bag stands a little behind the path: stop with the nose at its side and face it
+  const side = P(BAG.x, 0, BAG.z)[0] - 4;
+  yield* goTo(side - NOSE_OFF - 0.6);
   if (HAM.pending) return;
+  yield* faceDir(1);
   h.locked = true;
   yield* tween(0.8, t => { h.sniff = 1; h.lookUp = 0.3 * Math.sin(t * Math.PI); });
   yield* rearUpNoLock();
@@ -584,7 +638,9 @@ function autonomy() {
   if (!introDone) {
     if (T > 13 && !h.task) { startEscape(); return; }
     if (!h.task && T > h.nextAuto) {
-      h.task = (function* () { yield* sniffAround(1.3); yield* tween(0.5, t => { h.headDX = Math.sin(t * Math.PI) * 6; }); })();
+      // before the escape: go to the bars and feel them with the whiskers, then sniff about
+      const first = !h.feltBars; h.feltBars = true;
+      h.task = first ? sniffBars() : (function* () { yield* sniffAround(1.3); yield* tween(0.5, t => { h.headDX = Math.sin(t * Math.PI) * 6; }); })();
       h.nextAuto = T + rnd(2.2, 3.5);
     }
     return;
@@ -598,6 +654,7 @@ function autonomy() {
   else if (r < 0.24) g = sniffAround(rnd(1, 2));
   else if (r < 0.31) g = rearUp();
   else if (r < 0.40 && h.inCage) g = runWheel(rnd(5, 8));
+  else if (r < 0.45 && h.inCage) g = sniffBars();
   else if (r < 0.47) g = nudgeBall();
   else if (free.length === 0 || (r < 0.55 && free.length < 4)) g = visitBag();
   else if (r < 0.86 && free.length) {
@@ -632,9 +689,23 @@ function updateHamster() {
   // surface height when idle on the ground
   if (!h.locked && !h.inWheel && !h.task) h.y += (surfaceY(h.x) - h.y) * k;
 
-  // idle life: breathing, blinking, ears, sniff bursts, small head moves
-  h.breathRate += ((h.walkAmt > 0.3 ? 3.2 : 1.7) - h.breathRate) * DT * 0.5;
+  // idle life: breathing (the flank rises and falls; fast and deep after effort), blinking, ears, sniffing
+  h.exert = Math.max(0, h.exert - DT / 9);
+  const busy = h.walkAmt > 0.3 ? 1 : 0;
+  const rate = lerp(lerp(1.25, 2.2, busy), 3.6, h.exert);
+  h.breathRate += (rate - h.breathRate) * (1 - Math.exp(-DT * 1.5));
+  h.breathAmp += (lerp(0.032, 0.055, h.exert) - h.breathAmp) * (1 - Math.exp(-DT * 1.5));
   h.breath += DT * h.breathRate * TAU;
+  // the coat slowly settles by itself (a shake does it at once)
+  for (let i = 0; i < NB; i++) { h.ruff[i] = Math.max(0, h.ruff[i] - DT * 0.03); h.ruffTop[i] = Math.max(0, h.ruffTop[i] - DT * 0.03); }
+  h.sleekMem = Math.max(0, h.sleekMem - DT * 0.04);
+  // whisking: whiskers sweep while exploring and sniffing
+  h.whisk += (Math.max(h.sniff, h.walkAmt * 0.7) - h.whisk) * (1 - Math.exp(-DT * 4));
+  // camera interest: come closer when the hamster is busy with something small, back off when it runs
+  if (h.speed > 6 && !h.locked) h.stillT = 0; else h.stillT += DT;
+  const close = (h.locked || h.inTube || h.underBoard || h.pinch > 0.02 || h.shake > 0) ? 1 : (h.stillT > 0.9 ? 0.7 : 0);
+  h.focus = (h.inWheel || !introDone) ? 0 : close;
+  h.focusAmt += (h.focus - h.focusAmt) * (1 - Math.exp(-DT * (h.focus > h.focusAmt ? 0.9 : 1.4)));
   h.blinkT -= DT;
   if (h.blinkT <= 0) { h.blinkT = rnd(2, 5.5); h.blinkPh = 0; }
   if (h.blinkPh !== undefined) { h.blinkPh += DT / 0.2; if (h.blinkPh >= 1) h.blinkPh = undefined; }
@@ -650,7 +721,7 @@ function updateHamster() {
   // hidden (under the sofa)
   const under = !h.inCage && h.x > SOFA.x0 - 2 && h.x < SOFA.x1 + 2 ? 1 : 0;
   h.hidden += (under - h.hidden) * DT * 3;
-  h.bob = -Math.abs(Math.sin(h.phase)) * 0.22 * h.walkAmt;
+  h.bob = -Math.abs(Math.sin(h.phase)) * 0.12 * h.walkAmt;
   if (h.inWheel) h.z = (WHEEL.zf + WHEEL.zb) / 2;
 }
 
@@ -691,9 +762,10 @@ function updateCamera() {
     const tx = hp[0] + HAM.dir * 7;
     const k = 1 - Math.exp(-DT * lerp(0.9, 2.4, cam.relax));
     cam.x += (tx - cam.x) * k;
-    cam.w += (PLAY_W - cam.w) * (1 - Math.exp(-DT * lerp(0.9, 2.2, cam.relax)));
+    const fa = HAM.focusAmt, tw = lerp(PLAY_W, 66, fa), ty = lerp(PLAY_Y, -10, fa);
+    cam.w += (tw - cam.w) * (1 - Math.exp(-DT * lerp(0.9, 2.2, cam.relax)));
     cam.k += (1.8 - cam.k) * (1 - Math.exp(-DT * 2));
-    cam.y += (PLAY_Y - cam.y) * (1 - Math.exp(-DT * lerp(0.9, 2.2, cam.relax)));
+    cam.y += (ty - cam.y) * (1 - Math.exp(-DT * lerp(0.9, 2.2, cam.relax)));
   }
   // keep the floor's near edge near the bottom on tall screens
   const z2 = zoom(), vw = W / z2, vh = H / z2;
@@ -1374,21 +1446,61 @@ function drawBall(g) {
 
 // ================================================================ hamster rendering
 let farFootH = null, farFootF = null, farEar = null;
+const slk = new Float32Array(NS);           // per-slice amount of "combed flat" coat
+const saB = new Float32Array(NS + 1), sbB = new Float32Array(NS + 1);   // deformation at slice boundaries
+function breathWave(p) { return (Math.sin(p) + 0.25 * Math.sin(2 * p - 0.6)) / 1.1; }
+function flankW(x) { return Math.exp(-(((x - 315) / 105) ** 2)); }
+function coatMask(x) { return ss(95, 165, x) * (1 - ss(390, 468, x)); }
 function buildMap(h, pinchLocal) {
   const s = h.stretch, fl = h.flat;
   sdx[0] = X0;
-  const br = 0.018 * Math.sin(h.breath);
+  const bw = breathWave(h.breath), ba = h.breathAmp;
+  const sh = h.shake, shp = h.shakePh, puff = 0.06 * h.fluff;
   for (let i = 0; i < NS; i++) {
     const xm = X0 + (i + 0.5) * DXS;
     const dens = 1 + (s - 1) * wStretch(xm);
     sdx[i + 1] = sdx[i] + DXS * dens;
     const thin = Math.pow(Math.max(0.3, dens), -0.5);
-    const k = thin * fl * (1 + br * torsoW(xm));
+    // breathing: the flank (ribs / belly) rises and falls, the rest of the torso a little
+    let k = thin * fl * (1 + ba * bw * flankW(xm) + 0.006 * bw * torsoW(xm)) * (1 + puff * torsoW(xm));
+    // shaking: a fast twisting ripple runs along the body
+    const tw = sh * torsoW(xm + 40);
+    if (sh > 0) k *= 1 + 0.08 * tw * Math.sin(shp - xm * 0.013);
     const dm = (sdx[i] + sdx[i + 1]) / 2;
-    const p = 1 - h.pinch * Math.exp(-(((dm - pinchLocal) / 44) ** 2));
+    const pz = Math.exp(-(((dm - pinchLocal) / 44) ** 2));
+    const p = 1 - h.pinch * pz;
     const c = GROUND - 150 * k;
     sa[i] = k * p; sb[i] = c + (GROUND * (1 - k) - c) * p;
+    if (sh > 0) sb[i] += tw * 7 * Math.sin(shp + 1.3 - xm * 0.013);
+    // the coat is pulled flat where the body is stretched, squashed or pinched
+    const cm = coatMask(xm);
+    slk[i] = clamp(Math.max((dens - 1) / 0.6, (1 - fl) / 0.4, h.pinch * 3.3 * Math.exp(-(((dm - pinchLocal) / 80) ** 2)), h.sleekMem) * cm, 0, 1);
   }
+  for (let j = 0; j <= NS; j++) {
+    const l = Math.max(0, j - 1), r = Math.min(NS - 1, j);
+    saB[j] = (sa[l] + sa[r]) / 2; sbB[j] = (sb[l] + sb[r]) / 2;
+  }
+}
+function drawSlices(g, img, base, alphaOf, ov = 1.2, stride = 1) {
+  // draws the body layer slice by slice through the deformation (base = transform of body space).
+  // Each slice is sheared so that the line of the back meets its neighbours exactly.
+  const A = base.a, B = base.b, C = base.c, D = base.d, E = base.e, F = base.f;
+  const ga = g.globalAlpha;
+  for (let i = 0; i < NS; i += stride) {
+    const a = alphaOf(i);
+    if (a < 0.02) continue;
+    const j = Math.min(NS, i + stride), wS = (j - i) * DXS;
+    const xa = X0 + i * DXS, sx = (sdx[j] - sdx[i]) / wS;
+    const yr = topY(xa + wS / 2), sc = (saB[i] + saB[j]) / 2;
+    const yl = saB[i] * yr + sbB[i], yrr = saB[j] * yr + sbB[j];
+    const sh = (yrr - yl) / wS, off = yl - sc * yr;
+    const e = sdx[i] - xa * sx, f = off - sh * xa;
+    g.setTransform(A * sx + C * sh, B * sx + D * sh, C * sc, D * sc, A * e + C * f + E, B * e + D * f + F);
+    g.globalAlpha = Math.min(1, a);
+    const o = typeof ov === 'function' ? ov(i) : ov;
+    g.drawImage(img, xa, 0, wS + o, 480, xa, 0, wS + o, 480);
+  }
+  g.globalAlpha = ga; g.setTransform(base);
 }
 function mapX(x) {
   if (x <= X0) return x;
@@ -1398,6 +1510,51 @@ function mapX(x) {
 }
 function mapA(x) { return sa[clamp(Math.floor((x - X0) / DXS), 0, NS - 1)]; }
 function mapY(x, y) { const i = clamp(Math.floor((x - X0) / DXS), 0, NS - 1); return sa[i] * y + sb[i]; }
+
+// ruffled tufts: fixed random strands per bin; they lie flat (ruff 0) or stand up (ruff 1)
+function topY(x) {
+  const xs = [80, 120, 170, 250, 345, 420, 470, 520], ys = [330, 238, 190, 158, 153, 180, 196, 205];
+  let i = 0; while (i < xs.length - 2 && x > xs[i + 1]) i++;
+  return lerp(ys[i], ys[i + 1], clamp((x - xs[i]) / (xs[i + 1] - xs[i]), 0, 1));
+}
+const TUFT = [], TUFT_T = [];
+(function () {
+  let seed = 7; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let b = 0; b < 22; b++) {
+    const A = [], B = [];
+    for (let k = 0; k < 20; k++) {
+      const x = 80 + b * 20 + r() * 20, y = 388 + r() * 42;
+      const gold = y < 396 && r() < 0.7;
+      // standing angle: mostly forward / outward against the grain, less so near the floor
+      const a = y > 418 ? -0.9 + r() * 1.2 : -2.4 + r() * 2.6;
+      A.push({ x, y, a, len: (gold ? 6 : 8) + r() * (y > 418 ? 7 : 11), w: gold ? 2.2 + r() * 1.2 : 1.5 + r() * 1.3,
+        col: gold ? (r() < 0.5 ? '#b06c30' : '#c98843') : (r() < 0.5 ? '#f4ece1' : '#ddd0bd'), bend: (r() - 0.5) * 0.8 });
+    }
+    for (let k = 0; k < 12; k++) {
+      // on the line of the back: hairs that stick up out of the outline
+      const x = 80 + b * 20 + r() * 20, y = topY(x) + 3 + r() * 7;
+      B.push({ x, y, a: -2.3 + r() * 1.5, len: 7 + r() * 9, w: 1.2 + r() * 0.9, col: r() < 0.5 ? '#d9a05a' : '#eab872', bend: (r() - 0.5) * 0.8 });
+    }
+    TUFT.push(A); TUFT_T.push(B);
+  }
+})();
+function drawTufts(g, bins, set, flatA) {
+  g.lineCap = 'round';
+  for (let b = 0; b < NB; b++) {
+    const r = bins[b]; if (r < 0.02) continue;
+    const e = Math.min(1, r * 1.4);
+    g.globalAlpha = Math.min(1, r * 2.5);
+    for (const t of set[b]) {
+      const a = lerp(flatA, t.a, e), L = t.len * (0.45 + 0.55 * e);
+      const x0 = mapX(t.x), y0 = mapY(t.x, t.y), sy = mapA(t.x);
+      const dx = Math.cos(a) * L, dy = Math.sin(a) * L * Math.max(0.6, sy);
+      g.strokeStyle = t.col; g.lineWidth = t.w;
+      g.beginPath(); g.moveTo(x0, y0);
+      g.quadraticCurveTo(x0 + dx * 0.5 - dy * t.bend * 0.3, y0 + dy * 0.5 + dx * t.bend * 0.3, x0 + dx, y0 + dy); g.stroke();
+    }
+  }
+  g.globalAlpha = 1;
+}
 
 function drawPaw(g, x, y, rot, img, a = 1, s = 1) {
   g.save(); g.globalAlpha *= a; g.translate(x, y); g.rotate(rot); g.scale(s, s); g.drawImage(img, -35, -23); g.restore();
@@ -1434,12 +1591,15 @@ function drawHamster(g) {
   g.drawImage(farFootF, FRONT[0] + fxo + 26 + Math.sin(ph) * 12 * wa, FRONT[1] - 9 - lift(ph));
   g.drawImage(IMG.footF, FRONT[0] + fxo + Math.sin(ph + Math.PI) * 12 * wa, FRONT[1] - lift(ph + Math.PI));
   g.globalAlpha = 1;
-  // body slices
-  const body = IMG.body;
-  for (let i = 0; i < NS; i++) {
-    const sx0 = X0 + i * DXS, dw = sdx[i + 1] - sdx[i];
-    g.drawImage(body, sx0, 0, DXS + 1.2, 480, sdx[i], sb[i], dw + 1.2 * dw / DXS, 480 * sa[i]);
-  }
+  // body slices: fluffy coat, cross-faded to the combed-flat coat where it is pulled
+  const bodyM = h._bodyM = g.getTransform();
+  // opaque combed coat underneath where needed, the fluffy coat over it fading out
+  // (the half-transparent fluffy slices do not overlap, or the overlap would show as stripes)
+  if (IMG.sleek.width) { drawSlices(g, IMG.sleek, bodyM, i => slk[i] > 0.02 ? 1 : 0); drawSlices(g, IMG.body, bodyM, i => 1 - slk[i], i => slk[i] > 0.02 ? 0 : 1.2); }
+  else drawSlices(g, IMG.body, bodyM, () => 1);
+  // fur rubbed the wrong way (belly on the bars, back under the cabinet)
+  drawTufts(g, h.ruff, TUFT, Math.PI - 0.3);
+  drawTufts(g, h.ruffTop, TUFT_T, Math.PI + 0.12);
   // dangling paws when rearing (in front of the chest)
   if (h.rear > 0.05) {
     const px = mapX(500), py = mapY(500, 395);
@@ -1450,18 +1610,23 @@ function drawHamster(g) {
   const nx = mapX(NECK[0]), ny = mapY(NECK[0], NECK[1]);
   const headCx = mapX(560);
   const hp = 1 - h.pinch * 0.55 * Math.exp(-(((headCx - pinchLocal) / 80) ** 2));
-  const hsy = lerp(1, h.flat, 0.62) * hp * (1 + 0.012 * Math.sin(h.breath));
+  const hsy = lerp(1, h.flat, 0.62) * hp * (1 + 0.01 * breathWave(h.breath));
   const hsx = 1 + (1 - hp) * 0.25;
   g.save();
   g.translate(nx + h.headDX, ny + h.headDY);
-  const hr = h.headRot - h.lookUp + h.rear * 0.62 + h.headWob + 0.025 * Math.sin(T * 0.9) * (1 - wa);
+  const hr = h.headRot - h.lookUp + h.rear * 0.62 + h.headWob + 0.025 * Math.sin(T * 0.9) * (1 - wa)
+    + h.shake * 0.16 * Math.sin(h.shakePh + Math.PI);
   g.rotate(hr);
   g.scale(hsx, hsy);
   g.translate(-NECK[0], -NECK[1]);
   // ears
-  const earRot = -0.55 * h.earBack + (h.earPh !== undefined ? -Math.sin(h.earPh * Math.PI) * 0.35 : 0);
+  const earRot = -0.55 * h.earBack + (h.earPh !== undefined ? -Math.sin(h.earPh * Math.PI) * 0.35 : 0) + h.shake * 0.25 * Math.sin(h.shakePh * 1.3);
   const earS = clamp((h.flat - 0.42) / 0.45, 0.12, 1);
   g.save(); g.translate(EAR_FAR[0] + 60, EAR_FAR[1] + 116); g.rotate(earRot * 0.8); g.scale(1, earS); g.drawImage(farEar, -60, -116); g.restore();
+  const tw = h.sniff * Math.sin(T * 46);
+  // whiskers on the far side of the face (behind the head)
+  drawWhiskers(g, tw, true);
+  h._headM = g.getTransform();
   g.drawImage(IMG.head, 0, 0);
   // cheek pouch
   if (h.cheekVis > 0.01) {
@@ -1471,18 +1636,18 @@ function drawHamster(g) {
     g.translate(CHEEK_C[0] - 6 * cf, CHEEK_C[1] + 6 * cf); g.scale(sc * (1 + 0.04 * Math.sin(T * 8) * Math.min(1, Math.abs(h.cheekV))), sc);
     g.drawImage(IMG.cheek, CHEEK_POS[0] - CHEEK_C[0], CHEEK_POS[1] - CHEEK_C[1]); g.restore();
   }
-  g.save(); g.translate(EAR[0] + 60, EAR[1] + 118); g.rotate(earRot); g.scale(1, earS); g.drawImage(IMG.ear, -60, -118); g.restore();
+  g.save(); g.translate(EAR[0] + 60, EAR[1] + 118); g.rotate(earRot); g.scale(1, earS); h._earM = g.getTransform(); g.drawImage(IMG.ear, -60, -118); g.restore();
   // nose (twitching)
-  const tw = h.sniff * Math.sin(T * 46);
   g.save(); g.translate(NOSE[0], NOSE[1]); g.translate(0, tw * 1.4); g.scale(1 + tw * 0.04, 1 - tw * 0.06);
   g.drawImage(IMG.nose, -22, -16); g.restore();
   // eye
   let open = h.eyeOpen;
   if (h.blinkPh !== undefined) open *= 1 - Math.sin(h.blinkPh * Math.PI) * 0.94;
   h.eyeOpen += (1 - h.eyeOpen) * DT * 2;
+  h._eyeOpen = open;
   drawEye(g, open);
-  // whiskers
-  drawWhiskers(g, tw);
+  // whiskers (near side)
+  drawWhiskers(g, tw, false);
   // paws at the face (grooming / eating)
   const pg = h.groom, pe = h.eat;
   if (pg > 0.02 || pe > 0.02) {
@@ -1499,14 +1664,17 @@ function drawHamster(g) {
 function drawEye(g, open) {
   const [ex, ey, er] = EYE;
   g.save(); g.translate(ex, ey);
+  HAM._eyeM = g.getTransform();
   // lid shadow ring
   g.fillStyle = 'rgba(60,35,20,0.35)'; g.beginPath(); g.ellipse(0, 0, er + 3, er + 2.5, 0, 0, TAU); g.fill();
   if (open > 0.08) {
     g.save(); g.scale(1, open);
     g.fillStyle = rgrad(g, -er * 0.3, -er * 0.35, 1, er * 1.05, [[0, '#3b2620'], [0.45, '#140b08'], [1, '#020101']], 0, 0);
     g.beginPath(); g.arc(0, 0, er, 0, TAU); g.fill();
-    // reflections: the window / night light
-    g.fillStyle = 'rgba(255,255,255,0.92)'; g.beginPath(); g.ellipse(-er * 0.36, -er * 0.38, er * 0.24, er * 0.17, -0.4, 0, TAU); g.fill();
+    // moist surface: a soft reflection band along the top of the eyeball
+    g.strokeStyle = 'rgba(200,215,255,0.18)'; g.lineWidth = 2.2;
+    g.beginPath(); g.arc(0, 0, er * 0.78, -2.6, -0.6); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.9)'; g.beginPath(); g.ellipse(-er * 0.36, -er * 0.38, er * 0.22, er * 0.16, -0.4, 0, TAU); g.fill();
     g.fillStyle = 'rgba(200,220,255,0.35)'; g.beginPath(); g.ellipse(er * 0.38, er * 0.4, er * 0.12, er * 0.08, 0.3, 0, TAU); g.fill();
     g.restore();
   }
@@ -1516,18 +1684,169 @@ function drawEye(g, open) {
   }
   g.restore();
 }
+
+// ---------------------------------------------------------------- whiskers that touch things
+// [angle, length, droop] in head sprite space; near side and far side of the face
 const WHISK = [[-0.42, 120, 0.25], [-0.27, 132, 0.3], [-0.12, 128, 0.35], [0.02, 118, 0.4], [0.16, 104, 0.45], [0.3, 92, 0.5], [0.45, 80, 0.55]];
-function drawWhiskers(g, tw) {
-  g.lineCap = 'round';
-  for (let i = 0; i < WHISK.length; i++) {
-    const [a0, len, droop] = WHISK[i];
-    const a = a0 + tw * 0.08 + Math.sin(T * 1.3 + i) * 0.025;
-    const x0 = 642 - i * 1.5, y0 = 340 + i * 2.2;
-    const x1 = x0 + Math.cos(a) * len, y1 = y0 + Math.sin(a) * len + droop * 30;
-    const mx = x0 + Math.cos(a) * len * 0.55, my = y0 + Math.sin(a) * len * 0.55 - 6;
-    g.strokeStyle = `rgba(250,246,238,${0.5 - i * 0.03})`; g.lineWidth = 1.6;
-    g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(mx, my, x1, y1); g.stroke();
+const WHISK_FAR = [[-0.5, 104, 0.2], [-0.3, 112, 0.28], [-0.1, 108, 0.32], [0.1, 98, 0.4], [0.28, 86, 0.46]];
+let OBST = [], OBST_L = [];
+function buildObstacles() {
+  // things the whiskers can touch, as 2-D shapes in world space at the hamster's depth
+  const h = HAM, z = h.z, O = [];
+  const seg = (x0, y0, x1, y1, bars) => O.push({ k: 0, a: P(x0, y0, z), b: P(x1, y1, z), bars });
+  if (h.inWheel) { OBST = O; return; }
+  const ys = h.inCage ? CAGE.bed : 0;
+  seg(h.x - 40, ys + 0.05, h.x + 40, ys + 0.05);                                     // floor / bedding
+  if (h.x < CAGE.x1 + 25) {                                                          // cage side walls
+    seg(CAGE.x1, CAGE.top, CAGE.x1, CAGE.rim + 0.3, true);
+    seg(CAGE.x0, CAGE.top, CAGE.x0, CAGE.rim + 0.3, true);
   }
+  if (h.x > TUBE.x0 - 25 && h.x < TUBE.x1 + 25) seg(TUBE.x0 + TUBE.off, -2 * TUBE.r, TUBE.x1 + TUBE.off, -2 * TUBE.r);
+  if (h.x > BOARD.x0 - 25 && h.x < BOARD.x1 + 25) seg(BOARD.x0, -BOARD.gap, BOARD.x1, -BOARD.gap);
+  if (h.x > SOFA.x0 - 25 && h.x < SOFA.x1 + 25) seg(SOFA.x0, -SOFA.leg, SOFA.x1, -SOFA.leg);
+  if (Math.abs(h.x - BALL.x) < 25) O.push({ k: 1, c: P(BALL.x, -BALL.r - BALL.bounce * 0.5, BALL.z), r: BALL.r });
+  if (Math.abs(h.x - BAG.x) < 25) { const b = P(BAG.x, 0, BAG.z); O.push({ k: 0, a: [b[0] - 4, b[1] - 22], b: [b[0] - 4, b[1]] }); }
+  OBST = O;
+}
+function segHit(px, py, qx, qy, ax, ay, bx, by) {
+  const rx = qx - px, ry = qy - py, sx = bx - ax, sy = by - ay;
+  const den = rx * sy - ry * sx; if (Math.abs(den) < 1e-9) return -1;
+  const t = ((ax - px) * sy - (ay - py) * sx) / den, u = ((ax - px) * ry - (ay - py) * rx) / den;
+  return (t >= 0 && t <= 1 && u >= 0 && u <= 1) ? t : -1;
+}
+function circHit(px, py, qx, qy, cx, cy, r) {
+  const dx = qx - px, dy = qy - py, fx = px - cx, fy = py - cy;
+  const a = dx * dx + dy * dy, b = 2 * (fx * dx + fy * dy), c = fx * fx + fy * fy - r * r;
+  if (c < 0) return 0;               // already inside
+  const d = b * b - 4 * a * c; if (d < 0) return -1;
+  const t = (-b - Math.sqrt(d)) / (2 * a);
+  return (t >= 0 && t <= 1) ? t : -1;
+}
+function camMatrix() { const z = zoom() * DPR; return new DOMMatrix([z, 0, 0, z, W / 2 * DPR - cam.x * z, H / 2 * DPR - cam.y * z]); }
+function drawWhiskers(g, tw, far) {
+  const h = HAM;
+  // obstacles into the head's local sprite space
+  const M = g.getTransform().inverse().multiply(camMatrix());
+  const sc = Math.sqrt(Math.abs(M.a * M.d - M.b * M.c));
+  const tp = p => { const q = M.transformPoint(new DOMPoint(p[0], p[1])); return [q.x, q.y]; };
+  const L = OBST.map(o => o.k === 0 ? { k: 0, a: tp(o.a), b: tp(o.b), bars: o.bars } : { k: 1, c: tp(o.c), r: o.r * sc });
+  const set = far ? WHISK_FAR : WHISK;
+  const sweep = h.whisk * 0.13;
+  g.lineCap = 'round';
+  for (let i = 0; i < set.length; i++) {
+    const [a0, len, droop] = set[i];
+    // whisking: a quick forward/back sweep while exploring
+    const a = a0 + tw * 0.08 + Math.sin(T * 1.3 + i) * 0.025 + sweep * Math.sin(T * TAU * 6.5 + (far ? 0.6 : 0)) - sweep * 0.5;
+    const x0 = far ? 650 - i * 1.2 : 642 - i * 1.5, y0 = far ? 333 + i * 2 : 340 + i * 2.2;
+    const ex = x0 + Math.cos(a) * len, ey = y0 + Math.sin(a) * len + droop * 30;
+    const mx = x0 + Math.cos(a) * len * 0.55, my = y0 + Math.sin(a) * len * 0.55 - 6;
+    // walk along the whisker; first contact bends it
+    let px = x0, py = y0, hit = null;
+    for (let j = 1; j <= 8 && !hit; j++) {
+      const t = j / 8, u = 1 - t;
+      const qx = u * u * x0 + 2 * u * t * mx + t * t * ex, qy = u * u * y0 + 2 * u * t * my + t * t * ey;
+      for (const o of L) {
+        if (o.k === 0) {
+          if (o.bars && (i % 2 === 1)) continue;               // slips between two bars
+          const f = segHit(px, py, qx, qy, o.a[0], o.a[1], o.b[0], o.b[1]);
+          if (f >= 0) { hit = { x: px + (qx - px) * f, y: py + (qy - py) * f, s: (j - 1 + f) / 8, tx: o.b[0] - o.a[0], ty: o.b[1] - o.a[1], dx: qx - px, dy: qy - py }; break; }
+        } else {
+          const f = circHit(px, py, qx, qy, o.c[0], o.c[1], o.r);
+          if (f >= 0) { const hx = px + (qx - px) * f, hy = py + (qy - py) * f; hit = { x: hx, y: hy, s: (j - 1 + f) / 8, tx: -(hy - o.c[1]), ty: hx - o.c[0], dx: qx - px, dy: qy - py }; break; }
+        }
+      }
+      px = qx; py = qy;
+    }
+    g.strokeStyle = far ? 'rgba(225,218,205,0.26)' : `rgba(250,246,238,${0.5 - i * 0.03})`;
+    g.lineWidth = far ? 1.3 : 1.6;
+    g.beginPath(); g.moveTo(x0, y0);
+    if (!hit) g.quadraticCurveTo(mx, my, ex, ey);
+    else {
+      // the part past the contact slides along the surface: a smooth bow
+      const tl = Math.hypot(hit.tx, hit.ty) || 1, dl = Math.hypot(hit.dx, hit.dy) || 1;
+      let tx = hit.tx / tl, ty = hit.ty / tl;
+      let along = (tx * hit.dx + ty * hit.dy) / dl;
+      if (Math.abs(along) < 0.08) {
+        // head-on: upper whiskers bend up, lower ones down (or forward on a floor / ceiling)
+        const want = Math.abs(ty) > Math.abs(tx) ? (a0 < 0 ? -1 : 1) * Math.sign(ty) : Math.sign(tx);
+        if (want < 0) { tx = -tx; ty = -ty; }
+        along = 0.08;
+      } else if (along < 0) { tx = -tx; ty = -ty; along = -along; }
+      const rem = (1 - hit.s) * len, slide = rem * (0.32 + 0.38 * along);
+      const d0 = Math.hypot(hit.x - x0, hit.y - y0);
+      g.bezierCurveTo(x0 + Math.cos(a) * d0 * 0.55, y0 + Math.sin(a) * d0 * 0.55 - 3,
+        hit.x - tx * slide * 0.12, hit.y - ty * slide * 0.12, hit.x + tx * slide, hit.y + ty * slide);
+    }
+    g.stroke();
+  }
+}
+
+// ================================================================ the hamster in the night light
+function hamLight() {
+  // how much light reaches the hamster, and from which side (+1 = in front of its nose)
+  const h = HAM;
+  const dn = NIGHT.x - h.x;
+  const night = 0.95 / (1 + (dn / 34) ** 2);                                // warm night light on the wall
+  const moon = 0.8 * ss(102, 118, h.x) * (1 - ss(288, 304, h.x));           // moonlight through the glass door
+  const sN = Math.sign(dn) * h.dir, sM = h.dir;                             // moonlight comes from +x (the door)
+  let occ = h.inTube ? 0 : h.underBoard ? 0.12 : 1 - 0.7 * h.hidden;
+  if (h.inWheel) occ *= 0.7;
+  return {
+    wF: night * (0.3 + 0.7 * Math.max(0, sN)), wB: night * (0.3 + 0.7 * Math.max(0, -sN)),
+    cF: moon * (0.3 + 0.7 * Math.max(0, sM)) + 0.12, cB: moon * (0.3 + 0.7 * Math.max(0, -sM)) + 0.1,
+    night, moon, occ,
+  };
+}
+const RIMC = {};
+function drawHamsterLight(g) {
+  const h = HAM;
+  if (!h._bodyM || !IMG.rimBF.width || !RIMC.bf) return;
+  const L = hamLight(); if (L.occ < 0.02) return;
+  g.globalCompositeOperation = 'lighter';
+  // rim light from the front and from behind; warm (night light) or cool (moon), whichever is stronger
+  const o = L.occ, br = 1 + 0.04 * breathWave(h.breath);
+  const slow = quality < 0.7;                       // slow device: coarser and only the stronger rim
+  const rim = (warmB, warmH, coolB, coolH, w, c) => {
+    const a = (w * 0.9 + c) * o; if (a < (slow ? 0.25 : 0.03)) return;
+    const useW = w * 0.9 > c, bi = useW ? warmB : coolB, hi = useW ? warmH : coolH;
+    drawSlices(g, bi, h._bodyM, () => a * br, 0, slow ? 4 : 2);
+    g.setTransform(h._headM); g.globalAlpha = Math.min(1, a); g.drawImage(hi, 0, 0);
+  };
+  rim(IMG.rimBF, IMG.rimHF, RIMC.bf, RIMC.hf, L.wF, L.cF);
+  rim(IMG.rimBB, IMG.rimHB, RIMC.bb, RIMC.hb, L.wB, L.cB);
+  // thin ears glow when the light is behind them
+  const back = (L.wB + L.cB * 0.6) * o;
+  if (h._earM && back > 0.05) { g.setTransform(h._earM); g.globalAlpha = Math.min(0.22, back * 0.3); g.drawImage(IMG.ear, -60, -118); }
+  // the eye gathers the light: a bright catch-light, a soft glow and a faint warm eyeshine
+  const open = h._eyeOpen === undefined ? 1 : h._eyeOpen;
+  if (h._eyeM && open > 0.15) {
+    const er = EYE[2];
+    const I = clamp(L.wF + L.wB * 0.5 + L.cF + L.cB * 0.4, 0, 1.3) * o;
+    const front = clamp(L.wF + L.cF * 0.6, 0, 1) * o;
+    g.setTransform(h._eyeM); g.globalAlpha = 1;
+    g.fillStyle = rgrad(g, 0, 0, er * 0.3, er * 2.8, [[0, `rgba(255,236,205,${0.2 * I})`], [1, 'rgba(255,236,205,0)']]);
+    g.fillRect(-er * 2.8, -er * 2.8, er * 5.6, er * 5.6);
+    g.save(); g.scale(1, open);
+    g.fillStyle = rgrad(g, er * 0.1, er * 0.15, 0, er * 0.9, [[0, `rgba(255,150,70,${0.2 * front})`], [1, 'rgba(255,120,50,0)']]);
+    g.beginPath(); g.arc(0, 0, er, 0, TAU); g.fill();
+    const cx = -er * 0.34, cy = -er * 0.36, warm = L.night > L.moon;
+    g.fillStyle = warm ? `rgba(255,225,170,${0.5 + 0.5 * I})` : `rgba(225,235,255,${0.5 + 0.5 * I})`;
+    if (warm) { g.beginPath(); g.ellipse(cx, cy, er * 0.2, er * 0.16, -0.4, 0, TAU); g.fill(); }
+    else {
+      // the glass door reflected in the eye: two small rounded panes
+      for (const ox of [-0.12, 0.1]) { g.beginPath(); g.ellipse(cx + er * ox, cy, er * 0.08, er * 0.15, -0.2, 0, TAU); g.fill(); }
+    }
+    // a tiny twinkle when the light is strong
+    const tk = I * (0.75 + 0.25 * Math.sin(T * 2.3));
+    if (tk > 0.25) {
+      g.strokeStyle = `rgba(255,250,235,${0.55 * tk})`; g.lineWidth = 1.2; g.lineCap = 'round';
+      const R = er * 0.7 * tk;
+      g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R * 0.8 / open); g.lineTo(cx, cy + R * 0.8 / open); g.stroke();
+    }
+    g.restore();
+  }
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  applyCam(g);
 }
 
 // ================================================================ lights / grade / particles / hints
@@ -1541,17 +1860,20 @@ function drawGrade(g) {
   g.fillRect(0, 0, W, H);
   g.globalCompositeOperation = 'source-over';
 }
-function drawLights(g) {
-  applyCam(g);
+function drawMoonPatch(g) {
+  // moonlight through the glass door, lying on the floor (things standing on it are drawn over it)
   g.globalCompositeOperation = 'screen';
-  // moonlight patch on the floor (through the glass door)
   const pt = (x, z) => P(x, 0, z);
   const patch = (xa, xb) => {
     const a = pt(xa + 2, WALL_Z), b = pt(xb - 2, WALL_Z), c = pt(xb - 60, -20), d = pt(xa - 60, -20);
-    const gr = lgrad(g, 0, a[1], 0, c[1], [[0, 'rgba(150,180,240,0.34)'], [0.6, 'rgba(150,180,240,0.14)'], [1, 'rgba(150,180,240,0)']]);
+    const gr = lgrad(g, 0, a[1], 0, c[1], [[0, 'rgba(150,180,240,0.42)'], [0.6, 'rgba(150,180,240,0.18)'], [1, 'rgba(150,180,240,0)']]);
     g.fillStyle = gr; poly(g, [a, b, c, d]); g.fill();
   };
   patch(140, 233); patch(237, 330);
+  g.globalCompositeOperation = 'source-over';
+}
+function drawLights(g) {
+  applyCam(g);
   // moon + glow
   g.globalCompositeOperation = 'source-over';
   g.globalAlpha = 0.97; g.drawImage(IMG.moon, MOON.x - MOON.r * 1.09, MOON.y - MOON.r * 1.09, MOON.r * 2.18, MOON.r * 2.18); g.globalAlpha = 1;
@@ -1583,9 +1905,16 @@ function drawLights(g) {
     g.beginPath(); g.moveTo(gx - 1.4, gy); g.lineTo(gx + 1.4, gy); g.moveTo(gx, gy - 1.4); g.lineTo(gx, gy + 1.4); g.stroke();
   }
   g.globalCompositeOperation = 'source-over';
-  // sparkles
+  drawHamsterLight(g);
+  // sparkles and loose hairs
   for (const p of parts) {
     const a = 1 - p.t / p.life;
+    if (p.kind === 'fluff') {
+      g.strokeStyle = `rgba(${p.col},${0.45 * a})`; g.lineWidth = 0.06; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(p.x - Math.cos(p.a) * p.s, p.y - Math.sin(p.a) * p.s);
+      g.quadraticCurveTo(p.x + Math.sin(p.a) * p.s * 0.4, p.y - Math.cos(p.a) * p.s * 0.4, p.x + Math.cos(p.a) * p.s, p.y + Math.sin(p.a) * p.s); g.stroke();
+      continue;
+    }
     g.fillStyle = `rgba(${p.col},${a})`;
     g.save(); g.translate(p.x, p.y); g.rotate(p.t * 4);
     const s = p.s * (0.6 + a * 0.6);
@@ -1667,7 +1996,9 @@ function updateWorld() {
   // particles
   for (let i = parts.length - 1; i >= 0; i--) {
     const p = parts[i]; p.t += DT; if (p.t > p.life) { parts.splice(i, 1); continue; }
-    p.x += p.vx * DT; p.y += p.vy * DT; p.vy += 25 * DT; p.vx *= 0.96;
+    p.x += p.vx * DT; p.y += p.vy * DT;
+    if (p.kind === 'fluff') { p.vy += 9 * DT; p.vy *= Math.exp(-DT * 2.5); p.vx *= Math.exp(-DT * 2.5); p.a += DT * 3; }
+    else { p.vy += 25 * DT; p.vx *= 0.96; }
   }
   for (const m of motes) { m.y -= m.v * DT * 0.6; if (m.y < -75) m.y = 8; }
 }
@@ -1686,6 +2017,7 @@ function render() {
   drawCurtains(g);
   drawFloor(g, vx0, vx1);
   drawRug(g);
+  drawMoonPatch(g);
   // things behind the lane
   drawBag(g);
   drawBall(g);
@@ -1694,18 +2026,24 @@ function render() {
   drawCageBack(g);
   drawWheel(g, 'back');
   const h = HAM;
+  buildObstacles();
   if (h.inWheel) { drawPile(g); drawHamster(g); drawWheel(g, 'front'); }
   else drawWheel(g, 'front');
   drawCageSideBars(g, false, h.z);
   drawTubeBack(g);
   if (!h.inWheel) drawPile(g);
   drawSeeds(g);
+  // furniture the hamster has already come out of (to its right side) stays behind it
+  const past = X => !h.inWheel && h.x - RUMP_OFF * 0.9 > X;
+  const sofaBehind = past(SOFA.x1), boardBehind = past(BOARD.x1);
+  if (sofaBehind) drawSofaFront(g);
+  if (boardBehind) drawBoardFront(g);
   if (!h.inWheel) drawHamster(g);
   drawCageSideBars(g, true, h.z);
   drawCageFront(g);
   drawTubeFront(g);
-  drawSofaFront(g);
-  drawBoardFront(g);
+  if (!sofaBehind) drawSofaFront(g);
+  if (!boardBehind) drawBoardFront(g);
   drawGrade(g);
   drawLights(g);
   drawUI(g);
@@ -1779,7 +2117,7 @@ function frame(ts) {
   frameEMA += (Math.min(raw, 200) - frameEMA) * 0.05;
   if (frameEMA > 30 && quality > 0.55 && DPR > 1.01) { slowT += dt; if (slowT > 2) { quality *= 0.82; slowT = 0; frameEMA = 20; resize(); } }
   else slowT = 0;
-  step(dt);
+  if (!window.__h8 || !window.__h8.paused) step(dt);   // paused only by the test harness
   render();
   requestAnimationFrame(frame);
 }
@@ -1794,6 +2132,9 @@ loadAll(() => {
   farFootH = tinted(IMG.footH, 'rgba(60,35,30,0.38)');
   farFootF = tinted(IMG.footF, 'rgba(60,35,30,0.38)');
   farEar = IMG.earFar;
+  const cool = 'rgba(170,195,255,0.72)';
+  RIMC.bf = tinted(IMG.rimBF, cool); RIMC.bb = tinted(IMG.rimBB, cool);
+  RIMC.hf = tinted(IMG.rimHF, cool); RIMC.hb = tinted(IMG.rimHB, cool);
   makeBake();
   makeCurtain();
   fabricPat = ctx.createPattern(IMG.fabric, 'repeat'); if (fabricPat.setTransform) fabricPat.setTransform(new DOMMatrix().scale(30 / 256));
@@ -1805,5 +2146,6 @@ loadAll(() => {
 // test hooks (no UI)
 window.__h8 = { HAM, cam, seeds, pile, step: (n, dt = 1 / 60) => { for (let i = 0; i < n; i++) step(dt); render(); },
   tap: (x, y) => cv.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, pointerId: 1, bubbles: true })),
-  get T() { return T; }, get introDone() { return introDone; }, toScreen, P, cmd: c => command(c), BALL, BAG, TUBE };
+  get T() { return T; }, get introDone() { return introDone; }, toScreen, P, cmd: c => command(c), BALL, BAG, TUBE,
+  fx: { hamLight, run: (name, ...a) => { HAM.task = ({ shakeOff, goTo, groom, rearUp, nudgeBall })[name](...a); } } };
 })();

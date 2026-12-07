@@ -291,6 +291,9 @@ def render_feet():
         rgba = fc.render(col, shade, fx, fy, L, density=0.6, base_erode=0.6,
                          edge_push=0.3, edge_band=3, width_root=1,
                          extra_alpha=np.clip(fur * 1.2, 0.0, 1))
+        # the fur cuff fades out toward the top of the sprite (no straight cut edge)
+        ys = np.arange(FH, dtype=np.float32)[:, None]
+        rgba[..., 3] = (rgba[..., 3] * smoothstep(1.0, 13.0, ys)).astype(np.uint8)
         out[name] = rgba
     return out
 
