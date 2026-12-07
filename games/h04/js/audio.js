@@ -38,6 +38,11 @@
       var wet = ctx.createGain(); wet.gain.value = 0.35;
       this.musicBus.connect(this.master);
       this.musicBus.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(this.master);
+      // iOS 向け：無音を一度鳴らして音声を有効にする
+      var sil = ctx.createBufferSource();
+      sil.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      sil.connect(ctx.destination);
+      sil.start(0);
       this.started = true;
     },
     now: function () { return this.ctx ? this.ctx.currentTime : 0; },

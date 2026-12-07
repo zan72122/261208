@@ -261,7 +261,7 @@
     'attribute vec2 aSeg;',    // s, side
     'attribute vec3 aClump;',
     'uniform float uLenMul, uLift, uClump, uWidthMul, uGrav, uGround, uWhisker, uDust, uSheen, uTime, uSniff, uPpc, uCurl, uUnder;',
-    'vec3 gBend;',
+    'vec3 gBend; vec3 gFlow;',
     'uniform vec3 uShake;',
     'uniform vec4 uPet; uniform vec2 uPetP;',
     'uniform vec3 uL; uniform vec2 uPx;',
@@ -270,11 +270,13 @@
     '  vec3 p = root + dir * (L * s);',
     '  p.y -= uGrav * L * s * s * (1.0 - lift * 0.55);',
     '  p += clW * (s * s) * uClump;',
-    '  float cu = 0.06 + uCurl * 0.22;',
+    '  float cu = 0.06 + uCurl * (0.22 + uUnder * 0.14);',
     '  p += nW * sin(s * 3.0 + aR.x * 6.283) * cu * L * aR.y;',
     '  vec3 sd2 = normalize(cross(nW, dir) + vec3(1e-4));',
     '  p += sd2 * sin(s * 4.0 + aR.y * 6.283) * uCurl * 0.11 * L * (aR.x - 0.5) * 2.0;',
     '  p += gBend * (s * s * 0.5) * L * (0.22 + uCurl * 0.95);',
+    '  p += gFlow * (s * s) * L * uCurl * (0.28 + 0.3 * aR.x) * (1.0 - uUnder * 0.6);',
+    '  p += nW * sin(s * 7.5 + aR.y * 6.283) * uCurl * 0.045 * L + sd2 * cos(s * 6.5 + aR.x * 6.283) * uCurl * 0.05 * L;',
     '  p += uShake * (s * s) * L * (0.6 + aR.y);',
     '  vec2 dd = p.xy - uPet.xy;',
     '  float pw = uPetP.y * exp(-dot(dd, dd) / (uPetP.x * uPetP.x)) * s;',
@@ -285,8 +287,8 @@
     'void main(){',
     '  float hw = aR.z; float cy = aR.w;',
     '  float resp = aP.z;',
-    '  float L = aP.x * mix(1.0, uLenMul, resp) * (1.0 + uUnder * 0.38 * uCurl);',
-    '  float lift = clamp(aP.y + uLift * resp * (1.0 + uUnder * 0.3), 0.0, 0.92);',
+    '  float L = aP.x * mix(1.0, uLenMul, resp) * (1.0 + uUnder * 0.75 * uCurl) * (1.0 - (1.0 - uUnder) * 0.2 * uCurl);',
+    '  float lift = clamp(aP.y + uLift * resp * (1.0 + uUnder * 0.3), 0.0, mix(mix(0.92, 0.6, uCurl), 0.92, uUnder));',
     '  vec3 dirL;',
     '  if (uWhisker > 0.5) {',
     '    L = aP.x; lift = 0.0;',
@@ -302,6 +304,7 @@
     '  vec3 clW = dV(aClump, hw);',
     '  vec3 sdW = normalize(cross(nW, dir) + vec3(1e-4, 0.0, 0.0));',
     '  gBend = sdW * (aR.x - 0.5) * 2.0 + nW * (aR.y - 0.5) * 1.2;',
+    '  gFlow = normalize(dV(aFlow, hw));',
     '  float s = aSeg.x;',
     '  vec3 p = strandP(s, root, dir, nW, L, clW, lift);',
     '  float s2 = s < 0.9 ? s + 0.1 : s - 0.1;',
@@ -309,7 +312,7 @@
     '  vec4 c1 = proj(p); vec4 c2 = proj(q);',
     '  vec2 d = (c2.xy - c1.xy) / uPx; if (s >= 0.9) d = -d;',
     '  vec2 nn = normalize(vec2(-d.y, d.x) + vec2(1e-5, 0.0));',
-    '  float wpx = aP.w * uPpc * uWidthMul * mix(1.0 + uCurl * 0.5, 0.25, s);',
+    '  float wpx = aP.w * min(uPpc, 54.0) * uWidthMul * mix(1.0, 0.22, s);',
     '  wpx = max(wpx, 0.9);',
     '  c1.xy += nn * uPx * (aSeg.y * 0.5 * wpx);',
     '  c1.z -= 0.002;',
@@ -321,17 +324,18 @@
     '  float diff = hemi * 0.7 + 0.5 * mix(ndl, kk * 0.85, 0.3);',
     '  vec3 H = normalize(uL + vec3(0.0, 0.0, 1.0));',
     '  float th = dot(T, H); float sp = pow(sqrt(max(1.0 - th * th, 0.0)), 50.0) * (0.05 + 0.22 * uSheen) * ndl;',
-    '  float ao = mix(0.7, 1.0, smoothstep(0.0, 0.8, s));',
+    '  float ao = mix(mix(0.7, 0.86, uCurl), 1.0, smoothstep(0.0, 0.8, s));',
+    '  diff = mix(diff, 0.93, 0.3 * uCurl);',
     '  float gao = mix(0.74, 1.0, smoothstep(0.0, 1.4, p.y - uGround));',
     '  float rim = pow(1.0 - abs(nW.z), 3.0) * 0.16 * s;',
     '  vec3 col = mix(aColA, aColB, smoothstep(0.1, 0.95, s));',
-    '  col = mix(col, mix(aColA, aColB, 0.6) * 0.55 + vec3(0.4, 0.38, 0.35), uCurl * 0.45 * smoothstep(0.3, 1.0, s) * (1.0 - uUnder));',
+    '  col = mix(col, mix(aColA, aColB, 0.6) * 0.55 + vec3(0.4, 0.38, 0.35), uCurl * mix(0.7, 0.55, uUnder) * smoothstep(0.08, 0.8, s));',
     '  col = mix(col, vec3(0.88, 0.82, 0.71), uDust * s * s * 0.65 * resp);',
     '  if (uWhisker > 0.5) { diff = 0.85 + 0.15 * ndl; ao = 1.0; gao = 1.0; }',
     '  vCol = (col * diff * ao * gao + sp + rim * vec3(1.0, 0.97, 0.92)) * (1.0 + 0.1 * uCurl);',
     '  vA = (1.0 - smoothstep(mix(0.62, 0.3, uCurl), 1.0, s) * 0.98) * (uWhisker > 0.5 ? 0.75 : 1.0);',
-    '  if (uUnder > 0.5) vA = 1.0 - smoothstep(0.35, 1.0, s) * 0.95;',
-    '  else if (uWhisker < 0.5) vA *= 1.0 - 0.45 * uCurl * smoothstep(0.15, 0.6, s);',
+    '  if (uUnder > 0.5) vA = 1.0 - smoothstep(mix(0.35, 0.2, uCurl), 1.0, s) * 0.95;',
+    '  else if (uWhisker < 0.5) vA *= (1.0 - 0.45 * uCurl * smoothstep(0.15, 0.6, s)) * (1.0 - 0.42 * uCurl);',
     '}'
   ].join('\n');
 
@@ -582,7 +586,7 @@
 
   HamsterRenderer.prototype._uploadStrands = function (strands) {
     var gl = this.gl;
-    var NS = 4, VPS = (NS + 1) * 2, F = 28;
+    var NS = 5, VPS = (NS + 1) * 2, F = 28;
     var nv = strands.length * VPS;
     var data = new Float32Array(nv * F);
     var idx = this.uintIdx ? new Uint32Array(strands.length * NS * 6) : new Uint16Array(strands.length * NS * 6);
@@ -686,7 +690,8 @@
     var pitch = affAbout(rotZ(pose.pitch || 0), [-2.7, 0.35, 0]);
     var yaw = aff(rotY(pose.yaw || 0));
     var sq = pose.squash || 0;
-    var squash = aff(diag(1 + sq * 0.5, 1 - sq, 1 + sq * 0.5));
+    var bk = pose.bulk || 1;   // ふくらみ（毛が立って全体が大きく見える）
+    var squash = aff(diag((1 + sq * 0.5) * bk, (1 - sq) * bk, (1 + sq * 0.5) * bk));
     var M = affMul(squash, affMul(yaw, affMul(pitch, roll)));
     // 接地：体の一番下が地面に来るように
     var minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9;
@@ -886,7 +891,7 @@
       attr(pf, 'aSeg', sb.vb, 2, S, 92);
       attr(pf, 'aClump', sb.vb, 3, S, 100);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sb.ib);
-      var cnt = (sb === self.fur || sb === self.under) ? Math.floor(sb.count * self.strandFrac) * 24 : sb.n;
+      var cnt = (sb === self.fur || sb === self.under) ? Math.floor(sb.count * self.strandFrac) * 30 : sb.n;
       gl.drawElements(gl.TRIANGLES, cnt, sb.type, 0);
     }
     // 不透明部分（深度を書く）

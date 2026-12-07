@@ -68,8 +68,8 @@
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     var portrait = W / H < 1.15;
     if (portrait) {
-      S = Math.min(W / 900, H / 760);
-      camY = 800 - 0.2 * H / S;
+      S = Math.min(W / 760, H / 900);
+      camY = 640 - 0.1 * H / S;
     } else {
       S = Math.min(W / 1250, H / 740);
       camY = 560;
@@ -85,7 +85,7 @@
 
   function walkBounds() {
     return {
-      x0: Math.max(SAND.x0 + 5 * PPC, view.x0 + 5.6 * PPC), x1: Math.min(SAND.x1 - 5 * PPC, view.x1 - 5.6 * PPC),
+      x0: Math.max(SAND.x0 + 5 * PPC, view.x0 + 6.2 * PPC), x1: Math.min(SAND.x1 - 5 * PPC, view.x1 - 6.2 * PPC),
       z0: SAND.y0 + 50, z1: SAND.y1 - 30
     };
   }
@@ -535,8 +535,9 @@
     pose.sniff = 0.3 + ham.sniffAmt;
     pose.earL = p.earL; pose.earR = p.earR; pose.earFold = p.earFold; pose.earPerk = p.earPerk;
     pose.mouth = p.mouth;
-    pose.furLen = 1 + 0.9 * Math.min(F, 0.7) + 2.6 * P;
-    pose.furLift = 0.1 + 0.22 * Math.min(F, 0.7) / 0.7 + 0.22 * Pm;
+    pose.furLen = 1 + 0.9 * Math.min(F, 0.7) + 2.0 * P;
+    pose.bulk = 1 + 0.24 * Pm;
+    pose.furLift = 0.1 + 0.22 * Math.min(F, 0.7) / 0.7 + 0.26 * Pm;
     pose.curl = Math.min(1, P * 1.1);
     pose.grav = 0.25 + 0.2 * Pm;
     pose.furWidth = 1 + 0.2 * Pm;
@@ -638,8 +639,10 @@
       }
       if (ptr.moved > 40 && interruptible()) {
         var a2 = ham.act;
-        if (!a2 || a2.type !== 'follow') { clearPlan(); setAct({ type: 'follow', tx: w.x, tz: y, active: true }); }
-        else { a2.tx = w.x; a2.tz = clamp(y, walkBounds().z0, walkBounds().z1); a2.active = true; }
+        var wb = walkBounds();
+        var ftx = clamp(w.x, wb.x0, wb.x1), ftz = clamp(y, wb.z0, wb.z1);
+        if (!a2 || a2.type !== 'follow') { clearPlan(); setAct({ type: 'follow', tx: ftx, tz: ftz, active: true }); }
+        else { a2.tx = ftx; a2.tz = ftz; a2.active = true; }
       }
     }
   }
@@ -666,6 +669,9 @@
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  // 端末によっては指を離した時でないと音が出せないので、ここでも有効化を試みる
+  document.addEventListener('touchend', function () { SFX.unlock(); }, { passive: true });
+  document.addEventListener('pointerup', function () { SFX.unlock(); });
   document.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
   document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
 
@@ -920,11 +926,13 @@
     var top = RIM.y1 + WALL_D - 34;
     if (IMG.fg.ok) {
       var tw = 2048 * 0.9, th = 420 * 0.9;
-      var startX = Math.floor((view.x0 + 300) / tw) * tw - 300;
-      for (var x = startX; x < view.x1; x += tw) ctx.drawImage(IMG.fg, x, top, tw, th);
-      if (view.y1 > top + th - 4) {
-        ctx.fillStyle = '#d9cdb9';
-        ctx.fillRect(view.x0, top + th - 6, view.x1 - view.x0, view.y1 - top - th + 10);
+      // 縦長の画面では床材を何段も重ねて下まで埋める
+      for (var row = 0; row < 6; row++) {
+        var ty = top + row * th * 0.55;
+        if (ty > view.y1) break;
+        var off = (row % 2) * tw * 0.37 + 300;
+        var startX = Math.floor((view.x0 + off) / tw) * tw - off;
+        for (var x = startX; x < view.x1; x += tw) ctx.drawImage(IMG.fg, x, ty, tw, th);
       }
     } else {
       ctx.fillStyle = '#e2d6c2';
@@ -1009,10 +1017,41 @@
       var ox = hamOX * hamDevPpc, oy = hamOY * hamDevPpc;
       HR.render(po, { ppc: devPpc, ox: ox, oy: oy });
       var sc = 1 / (hamDevPpc / PPC);
-      ctx.drawImage(HR.canvas, ham.x - ox * sc, baseY - oy * sc, cw * sc, ch * sc);
+      var hx = ham.x - ox * sc, hy = baseY - oy * sc, hw = cw * sc, hh = ch * sc;
+      var soft = Math.min(1, po.curl || 0);
+      if (soft > 0.02) {
+        // ふわふわの「もや」：ぼかした毛を後ろに広げ、上にもうっすら重ねる
+        var hs = softLayers(HR.canvas);
+        var e = hw * 0.022;
+        ctx.globalAlpha = 0.85 * soft;
+        ctx.drawImage(hs[3], hx - e, hy - e * 1.3, hw + 2 * e, hh + 2 * e);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(HR.canvas, hx, hy, hw, hh);
+        ctx.globalAlpha = 0.3 * soft;
+        ctx.drawImage(hs[1], hx, hy, hw, hh);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.drawImage(HR.canvas, hx, hy, hw, hh);
+      }
     } else {
       drawFallbackHamster(ham.x, baseY, ppcW);
     }
+  }
+
+  // 段階的に縮小してぼかし画像を作る（filter が使えない端末でも動く）
+  var softCv = [];
+  function softLayers(src) {
+    var w = src.width, h = src.height, cur = src;
+    for (var i = 0; i < 4; i++) {
+      w = Math.max(1, Math.ceil(w / 2)); h = Math.max(1, Math.ceil(h / 2));
+      var c = softCv[i] || (softCv[i] = document.createElement('canvas'));
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      var x = c.getContext('2d');
+      x.clearRect(0, 0, w, h);
+      x.drawImage(cur, 0, 0, w, h);
+      cur = c;
+    }
+    return softCv;
   }
 
   function drawFallbackHamster(x, y, k) {
