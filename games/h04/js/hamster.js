@@ -181,6 +181,16 @@
     'uniform float uBreath;',
     'uniform vec2 uStretch;',
     'uniform vec4 uProj;',
+    'uniform vec4 uSoft;',   // x: つぶれる高さ(cm), y,z: 体の中心(x,z), w: 下側の横への広がり
+    'vec3 softW(vec3 w){',
+    '  float h = uSoft.x;',
+    '  if (h < 0.001) return w;',
+    '  float y = w.y;',
+    '  w.y = y - 0.62 * h * smoothstep(-0.2 * h, 1.6 * h, y);',
+    '  float spread = h * (uSoft.w * (1.0 - smoothstep(0.0, 2.4 * h, y)) + 0.06);',
+    '  w.xz += (w.xz - uSoft.yz) * spread;',
+    '  return w;',
+    '}',
     'vec3 dP(vec3 p, float hw, float cy){',
     '  float bw = 1.0 - hw;',
     '  p.y = cy + (p.y - cy) * (1.0 + uBreath * bw);',
@@ -188,7 +198,7 @@
     '  p.x *= uStretch.x; p.y *= uStretch.y;',
     '  vec3 ph = uHR * p + uHT;',
     '  p = mix(p, ph, hw);',
-    '  return uBR * p + uBT;',
+    '  return softW(uBR * p + uBT);',
     '}',
     'vec3 dV(vec3 v, float hw){',
     '  vec3 vh = uHR * v;',
@@ -253,14 +263,14 @@
     '}'
   ].join('\n');
 
-  var VS_FUR = VS_COMMON + '\n' + [
+  var FUR_HEAD = [
     'attribute vec3 aRoot; attribute vec3 aNrm; attribute vec3 aFlow;',
     'attribute vec4 aP;',      // len, liftBase, fluffResp, width(cm)
     'attribute vec4 aR;',      // rnd1, rnd2, headW, centerY
     'attribute vec3 aColA; attribute vec3 aColB;',
     'attribute vec2 aSeg;',    // s, side
     'attribute vec3 aClump;',
-    'uniform float uLenMul, uLift, uClump, uWidthMul, uGrav, uGround, uWhisker, uDust, uSheen, uTime, uSniff, uPpc, uCurl, uUnder;',
+    'uniform float uLenMul, uLift, uClump, uWidthMul, uGrav, uGround, uWhisker, uDust, uSheen, uTime, uSniff, uPpc, uCurl, uUnder, uGlow, uAir;',
     'vec3 gBend; vec3 gFlow;',
     'uniform vec3 uShake;',
     'uniform vec4 uPet; uniform vec2 uPetP;',
@@ -278,17 +288,18 @@
     '  p += gFlow * (s * s) * L * uCurl * (0.28 + 0.3 * aR.x) * (1.0 - uUnder * 0.6);',
     '  p += nW * sin(s * 7.5 + aR.y * 6.283) * uCurl * 0.045 * L + sd2 * cos(s * 6.5 + aR.x * 6.283) * uCurl * 0.05 * L;',
     '  p += uShake * (s * s) * L * (0.6 + aR.y);',
+    '  p += vec3(sin(uTime * 1.3 + aR.x * 6.283 + root.x * 0.7), 0.4 * sin(uTime * 1.7 + aR.y * 6.283), cos(uTime * 1.1 + aR.y * 6.283 + root.y)) * uAir * 0.05 * L * s * s;',
     '  vec2 dd = p.xy - uPet.xy;',
     '  float pw = uPetP.y * exp(-dot(dd, dd) / (uPetP.x * uPetP.x)) * s;',
     '  p.xy += uPet.zw * pw;',
     '  if (p.y < uGround) p.y = uGround + (p.y - uGround) * 0.12;',
     '  return p;',
     '}',
-    'void main(){',
+    'void setup(out float L, out float lift, out vec3 root, out vec3 dir, out vec3 nW, out vec3 clW){',
     '  float hw = aR.z; float cy = aR.w;',
     '  float resp = aP.z;',
-    '  float L = aP.x * mix(1.0, uLenMul, resp) * (1.0 + uUnder * 0.75 * uCurl) * (1.0 - (1.0 - uUnder) * 0.2 * uCurl);',
-    '  float lift = clamp(aP.y + uLift * resp * (1.0 + uUnder * 0.3), 0.0, mix(mix(0.92, 0.6, uCurl), 0.92, uUnder));',
+    '  L = aP.x * mix(1.0, uLenMul, resp) * (1.0 + uUnder * 0.75 * uCurl) * (1.0 - (1.0 - uUnder) * 0.2 * uCurl);',
+    '  lift = clamp(aP.y + uLift * resp * (1.0 + uUnder * 0.3), 0.0, mix(mix(0.92, 0.6, uCurl), 0.92, uUnder));',
     '  vec3 dirL;',
     '  if (uWhisker > 0.5) {',
     '    L = aP.x; lift = 0.0;',
@@ -298,13 +309,21 @@
     '    vec3 f = normalize(aFlow + sd * (aR.x - 0.5) * (0.8 + uCurl * 0.8));',
     '    dirL = normalize(f * (1.0 - lift) + aNrm * lift + sd * (aR.y - 0.5) * uCurl * 0.6);',
     '  }',
-    '  vec3 root = dP(aRoot, hw, cy);',
-    '  vec3 dir = normalize(dV(dirL, hw));',
-    '  vec3 nW = normalize(dV(aNrm, hw));',
-    '  vec3 clW = dV(aClump, hw);',
+    '  root = dP(aRoot, hw, cy);',
+    '  dir = normalize(dV(dirL, hw));',
+    '  nW = normalize(dV(aNrm, hw));',
+    '  clW = dV(aClump, hw);',
     '  vec3 sdW = normalize(cross(nW, dir) + vec3(1e-4, 0.0, 0.0));',
     '  gBend = sdW * (aR.x - 0.5) * 2.0 + nW * (aR.y - 0.5) * 1.2;',
     '  gFlow = normalize(dV(aFlow, hw));',
+    '}',
+  ].join('\n');
+
+  var VS_FUR = VS_COMMON + '\n' + FUR_HEAD + '\n' + [
+    'void main(){',
+    '  float L; float lift; vec3 root; vec3 dir; vec3 nW; vec3 clW;',
+    '  setup(L, lift, root, dir, nW, clW);',
+    '  float resp = aP.z;',
     '  float s = aSeg.x;',
     '  vec3 p = strandP(s, root, dir, nW, L, clW, lift);',
     '  float s2 = s < 0.9 ? s + 0.1 : s - 0.1;',
@@ -333,9 +352,52 @@
     '  col = mix(col, vec3(0.88, 0.82, 0.71), uDust * s * s * 0.65 * resp);',
     '  if (uWhisker > 0.5) { diff = 0.85 + 0.15 * ndl; ao = 1.0; gao = 1.0; }',
     '  vCol = (col * diff * ao * gao + sp + rim * vec3(1.0, 0.97, 0.92)) * (1.0 + 0.1 * uCurl);',
+    '  float tipG = smoothstep(0.4, 1.0, s) * (uWhisker > 0.5 ? 0.0 : 1.0);',
+    '  float facing = smoothstep(-0.35, 0.85, dot(nW, uL));',
+    '  float sil = pow(1.0 - abs(nW.z), 1.5);',
+    '  float glow = uGlow * tipG * (0.25 + 0.75 * facing) * (0.22 + 1.15 * sil);',
+    '  float tw = pow(0.5 + 0.5 * sin(uTime * (1.2 + aR.x * 2.2) + aR.y * 40.0), 26.0) * step(0.45, aR.x) * (0.3 + 0.7 * facing);',
+    '  vCol += vec3(1.0, 0.95, 0.83) * (glow * 0.85 + tw * uGlow * tipG * 1.5);',
     '  vA = (1.0 - smoothstep(mix(0.62, 0.3, uCurl), 1.0, s) * 0.98) * (uWhisker > 0.5 ? 0.75 : 1.0);',
     '  if (uUnder > 0.5) vA = 1.0 - smoothstep(mix(0.35, 0.2, uCurl), 1.0, s) * 0.95;',
     '  else if (uWhisker < 0.5) vA *= (1.0 - 0.45 * uCurl * smoothstep(0.15, 0.6, s)) * (1.0 - 0.42 * uCurl);',
+    '  if (uWhisker < 0.5) vA = max(vA, (glow * 0.55 + tw * uGlow * tipG) * (1.0 - smoothstep(0.9, 1.0, s)) * 0.65);',
+    '}'
+  ].join('\n');
+
+
+  // 毛にからんだ砂粒：毛と同じ曲がり方で、毛の途中にのる小さな粒
+  var VS_GRAIN = VS_COMMON + '\n' + FUR_HEAD + '\n' + [
+    'attribute vec3 aG;',      // 毛のどこにのるか(s), 大きさ(cm), 出てくる順番(0..1)
+    'attribute vec2 aCorner;',
+    'uniform float uGrit;',
+    'varying vec2 vUV;',
+    'void main(){',
+    '  float L; float lift; vec3 root; vec3 dir; vec3 nW; vec3 clW;',
+    '  setup(L, lift, root, dir, nW, clW);',
+    '  vec3 p = strandP(aG.x, root, dir, nW, L, clW, lift) + nW * 0.03;',
+    '  float vis = smoothstep(aG.z, aG.z + 0.05, uGrit);',
+    '  vec4 c = proj(p);',
+    '  float r = max(aG.y * min(uPpc, 70.0), 1.7) * 0.5 * vis;',
+    '  c.xy += aCorner * uPx * r;',
+    '  c.z -= 0.006;',
+    '  gl_Position = c;',
+    '  float ndl = max(dot(nW, uL), 0.0);',
+    '  float gao = mix(0.72, 1.0, smoothstep(0.0, 1.4, p.y - uGround));',
+    '  vCol = aColA * (0.7 + 0.42 * ndl) * gao;',
+    '  vA = vis;',
+    '  vUV = aCorner;',
+    '}'
+  ].join('\n');
+
+  var FS_GRAIN = [
+    'precision mediump float;',
+    'varying vec3 vCol; varying float vA; varying vec2 vUV;',
+    'void main(){',
+    '  float r2 = dot(vUV, vUV);',
+    '  if (r2 > 1.0 || vA < 0.05) discard;',
+    '  float hi = smoothstep(0.5, 0.0, length(vUV - vec2(-0.35, 0.35)));',
+    '  gl_FragColor = vec4(vCol * (1.0 - 0.3 * r2) + vec3(0.16, 0.14, 0.1) * hi, 1.0);',
     '}'
   ].join('\n');
 
@@ -424,6 +486,7 @@
     this.progBody = program(gl, VS_BODY, FS_SOLID);
     this.progMesh = program(gl, VS_MESH, FS_SOLID);
     this.progFur = program(gl, VS_FUR, FS_FUR);
+    this.progGrain = program(gl, VS_GRAIN, FS_GRAIN);
     this._buildBody();
     this._buildFur();
     this._buildParts();
@@ -491,7 +554,9 @@
 
   HamsterRenderer.prototype._buildFur = function () {
     var gl = this.gl, rnd = this.rnd;
-    this.fur = this._uploadStrands(this._makeStrands(this.nStrands, false));
+    var guard = this._makeStrands(this.nStrands, false);
+    this.fur = this._uploadStrands(guard);
+    this._buildGrains(guard);
     this.under = this._uploadStrands(this._makeStrands(this.nUnder, true));
     this._buildWhiskers();
   };
@@ -549,6 +614,43 @@
       }
     }
     return strands;
+  };
+
+  // 毛にからむ砂粒（転がるたびに増え、体を振ると落ちる）
+  HamsterRenderer.prototype._buildGrains = function (strands) {
+    var gl = this.gl, rnd = mulberry(777);
+    var SANDC = [C(236, 222, 194), C(226, 208, 174), C(214, 194, 158), C(244, 234, 212), C(204, 182, 146)];
+    var list = [];
+    var tries = 0;
+    while (list.length < 1900 && tries < 20000) {
+      tries++;
+      var st = strands[(rnd() * strands.length) | 0];
+      if (st.R[2] > 0.55 && rnd() < 0.85) continue;      // 顔にはあまりつかない
+      var order = rnd();
+      var n = 1 + ((rnd() * 3) | 0);                       // 1〜3 粒がかたまってつく
+      for (var g = 0; g < n; g++) {
+        list.push({ s: st, g: [0.35 + rnd() * 0.55, 0.05 + rnd() * 0.06, Math.min(0.97, order + g * 0.01)], c: SANDC[(rnd() * SANDC.length) | 0] });
+      }
+    }
+    var F = 33, data = new Float32Array(list.length * 4 * F), idx = new Uint16Array(list.length * 6);
+    var CR = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    var o = 0;
+    for (var k = 0; k < list.length; k++) {
+      var e = list[k], sd = e.s;
+      for (var v = 0; v < 4; v++) {
+        data.set(sd.p, o); data.set(sd.n, o + 3); data.set(sd.f, o + 6);
+        data.set(sd.P, o + 9); data.set(sd.R, o + 13);
+        data.set(e.c, o + 17); data.set(sd.B, o + 20);
+        data[o + 23] = 0; data[o + 24] = 0;
+        data.set(sd.K, o + 25);
+        data.set(e.g, o + 28);
+        data[o + 31] = CR[v][0]; data[o + 32] = CR[v][1];
+        o += F;
+      }
+      var b0 = k * 4;
+      idx.set([b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3], k * 6);
+    }
+    this.grains = { vb: buf(gl, data), ib: ibuf(gl, idx), n: idx.length };
   };
 
   HamsterRenderer.prototype._buildWhiskers = function () {
@@ -746,6 +848,7 @@
     var st = pose.stretch || 1;
 
     var self = this;
+    var softC = affP(tr.M, [0, centerY(0), 0]);
     function common(pr) {
       var u = pr.u;
       gl.useProgram(pr.p);
@@ -756,6 +859,7 @@
       gl.uniform1f(u.uBreath, pose.breath || 0);
       gl.uniform2f(u.uStretch, st, 1 / Math.sqrt(st));
       gl.uniform4f(u.uProj, sx, sy, ox, oy);
+      gl.uniform4f(u.uSoft, pose.soft || 0, softC[0], softC[2], 0.16);
       if (u.uL) gl.uniform3fv(u.uL, L);
       if (u.uGround) gl.uniform1f(u.uGround, pose.ground || 0);
     }
@@ -811,6 +915,9 @@
       var B = basisMat(fw, up, out);
       var r = 0.35;
       var open = Math.max(0.07, 1 - blink) * (1 - squint * 0.45);
+      // 砂に押しつけられている側の目は閉じる
+      var nWo = m3v(tr.M.R, m3v(tr.head.R, out));
+      open = Math.max(0.07, open * clamp((nWo[1] + 0.8) / 0.45, 0, 1));
       var R = m3mul(B, diag(r * 1.08, r * open, r * 0.62));
       var T = add(ef.p, scl(out, -0.06));
       drawMesh(this.eyeMesh, R, T, 1, centerY(EYE_T), [0, 1, 1, 0]);
@@ -828,7 +935,8 @@
       var outv = norm([0.55 - fold * 0.8, 0.25, es * 0.85]);
       var upv = norm(sub([-(0.15 + fold * 0.6), 1, 0], scl(outv, dot([-(0.15 + fold * 0.6), 1, 0], outv))));
       var fwv = cross(upv, outv);
-      var BE = m3mul(basisMat(fwv, upv, outv), rotX(tw * es));
+      var sw = es > 0 ? (pose.earSwR || 0) : (pose.earSwL || 0);   // 耳の向き（音のする方へ）
+      var BE = m3mul(basisMat(fwv, upv, outv), m3mul(rotY(sw * es), rotX(tw * es)));
       var scaleE = 1 + (pose.earPerk || 0) * 0.1;
       drawMesh(this.earMesh, m3mul(BE, diag(scaleE, scaleE, scaleE)), add(ep, scl(en, -0.22)), headW(ep[0]), centerY(EAR_T),
         [0.05, 12, 0, 1], C(86, 76, 70), 1.0);
@@ -858,24 +966,31 @@
 
     // --- 毛
     var pf = this.progFur;
-    common(pf);
-    var u = pf.u;
-    gl.uniform1f(u.uLenMul, pose.furLen || 1);
+    var strandFrac = this.strandFrac;
+    function furUniforms(pr) {
+      var u = pr.u;
+      gl.uniform1f(u.uLenMul, pose.furLen || 1);
     gl.uniform1f(u.uLift, pose.furLift || 0);
     gl.uniform1f(u.uClump, pose.clump || 0);
-    gl.uniform1f(u.uWidthMul, (pose.furWidth || 1) * (1 + (1 - this.strandFrac) * 0.8));
+    gl.uniform1f(u.uWidthMul, (pose.furWidth || 1) * (1 + (1 - strandFrac) * 0.8));
     gl.uniform1f(u.uGrav, pose.grav === undefined ? 0.25 : pose.grav);
     gl.uniform1f(u.uDust, pose.dust || 0);
     gl.uniform1f(u.uSheen, pose.sheen || 0);
     gl.uniform1f(u.uTime, pose.time || 0);
     gl.uniform1f(u.uSniff, pose.sniff || 0);
     gl.uniform1f(u.uCurl, pose.curl || 0);
+    gl.uniform1f(u.uGlow, pose.glow || 0);
+    gl.uniform1f(u.uAir, pose.air || 0);
     gl.uniform1f(u.uPpc, view.ppc);
     gl.uniform3fv(u.uShake, pose.shakeV || [0, 0, 0]);
     var pet = pose.pet || { x: 0, y: 0, dx: 0, dy: 0, r: 1, a: 0 };
     gl.uniform4f(u.uPet, pet.x, pet.y, pet.dx, pet.dy);
     gl.uniform2f(u.uPetP, pet.r || 1, pet.a || 0);
     gl.uniform2f(u.uPx, 2 / W, 2 / H);
+    }
+    common(pf);
+    furUniforms(pf);
+    var u = pf.u;
 
     function drawStrands(sb, pass, whisker) {
       gl.uniform1f(u.uPass, pass);
@@ -899,6 +1014,30 @@
     drawStrands(this.under, 0, false);
     gl.uniform1f(u.uUnder, 0);
     drawStrands(this.fur, 0, false);
+    disableAll(pf);
+    // 毛にからんだ砂粒
+    if ((pose.grit || 0) > 0.01) {
+      var pg = this.progGrain, gb = this.grains;
+      common(pg);
+      furUniforms(pg);
+      gl.uniform1f(pg.u.uUnder, 0);
+      gl.uniform1f(pg.u.uWhisker, 0);
+      gl.uniform1f(pg.u.uGrit, pose.grit);
+      var SG = 33 * 4;
+      attr(pg, 'aRoot', gb.vb, 3, SG, 0);
+      attr(pg, 'aNrm', gb.vb, 3, SG, 12);
+      attr(pg, 'aFlow', gb.vb, 3, SG, 24);
+      attr(pg, 'aP', gb.vb, 4, SG, 36);
+      attr(pg, 'aR', gb.vb, 4, SG, 52);
+      attr(pg, 'aColA', gb.vb, 3, SG, 68);
+      attr(pg, 'aClump', gb.vb, 3, SG, 100);
+      attr(pg, 'aG', gb.vb, 3, SG, 112);
+      attr(pg, 'aCorner', gb.vb, 2, SG, 124);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gb.ib);
+      gl.drawElements(gl.TRIANGLES, gb.n, gl.UNSIGNED_SHORT, 0);
+      disableAll(pg);
+    }
+    common(pf);
     // 半透明の毛先（深度は書かない）
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

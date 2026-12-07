@@ -95,18 +95,19 @@
   var POOF_AT = 0.6;
   var ham = {
     x: 640, z: 660, dir: 1, yaw: 0.65, yawT: 0.65,
-    F: 0, Fv: 0, Fvel: 0, dust: 0,
+    F: 0, Fv: 0, Fvel: 0, dust: 0, grit: 0, soft: 0.25, softV: 0, pant: 0, glowFlash: 0,
     poofed: false, poofHold: 0, bathCount: 0, everPoofed: false,
     act: null, plan: [],
     p: {
       roll: 0, pitch: 0, headYaw: 0, headPitch: 0, headRoll: 0, stretch: 1, squash: 0, sqv: 0, hop: 0,
-      earFold: 0, earPerk: 0, squint: 0, mouth: 0, earL: 0, earR: 0
+      earFold: 0, earPerk: 0, squint: 0, mouth: 0, earL: 0, earR: 0, earSwL: 0, earSwR: 0
     },
     paws: { fl: { o: [0, 0, 0] }, fr: { o: [0, 0, 0] }, hl: { o: [0, 0, 0] }, hr: { o: [0, 0, 0] } },
-    breathPh: 0, breathAmp: 0.02, breathRate: 1.6,
+    breathPh: 0, breathAmp: 0.04, breathRate: 1.6,
     blinkT: 2, blink: 0, blinkDur: 0.16, blinking: -1,
     sniffT: 0.5, sniffing: 0, sniffAmt: 0,
     earT: 1.5, earTw: 0, earSide: 1,
+    earSwT: 0.5, earSwTgtL: 0, earSwTgtR: 0, listenT: 7, listen: 0, listenDir: 1,
     walkPh: 0, speed: 0,
     pet: { x: 0, y: 0, dx: 0, dy: 0, a: 0, r: 1.6 },
     shakeV: [0, 0, 0],
@@ -134,7 +135,7 @@
     if (ham.plan.length) { setAct(ham.plan.shift()); return; }
     var b = walkBounds();
     var last = ham.lastType;
-    if (ham.needShake) { setAct({ type: 'shake', dur: 1.0, big: true }); return; }
+    if (ham.needShake) { setAct({ type: 'shake', dur: 1.3, big: true }); return; }
     if (!ham.poofed) {
       if (last === 'bathe' || last === 'shake') {
         // 砂浴びのあいま：こっちを見たり、においをかいだり
@@ -178,6 +179,31 @@
     var sx = ham.x + rand(-1.8, 1.8) * PPC * k;
     sand.spray(sx, ham.z + rand(-6, 6), 3 + (power * 4 | 0), 170 + power * 90, rand(-0.6, 0.6), 0, 0.8);
     if (Math.random() < 0.55) sand.puff(ham.x + rand(-2.2, 2.2) * PPC * k, ham.z + rand(-8, 8), rand(5, 30), rand(32, 60) * k, rand(1.2, 2.0), rand(-30, 30), 0, 0.32);
+  }
+
+  // 毛にからんだ砂が、体のあちこちからぱらぱら落ちる
+  function dropGrit(sv) {
+    var b = ham.lastBounds;
+    if (!b) return;
+    var cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+    var rx = (b.x1 - b.x0) * 0.36, ry = (b.y1 - b.y0) * 0.34;
+    var th = rand(0, TAU), r = Math.sqrt(Math.random());
+    var px = cx + Math.cos(th) * rx * r, py = cy + Math.sin(th) * ry * r;
+    var h = Math.max(4, ham.baseY - py);
+    var front = Math.random() < 0.72;
+    var z = ham.z + (front ? rand(1, 16) : rand(-14, -1));
+    sand.drop(px, z, h, Math.cos(th) * rand(20, 110) + sv * rand(60, 180), rand(-12, 12), rand(-40, 90), rand(1.1, 2.6));
+  }
+
+  // 砂に体の形のくぼみ（毛の筋つき）を残す
+  function stampImprint(x, z, str) {
+    var c = PPC * depthK(z), d = ham.dir;
+    sand.carve(x - d * 0.2 * c, z, 3.5 * c, 1.0 * c, 17, d, str);
+    // 毛の筋
+    var n = (7 * str + 1) | 0;
+    for (var k = 0; k < n; k++) {
+      sand.bump(x + rand(-2.4, 2.4) * c, z + rand(-0.55, 0.55) * c, rand(0.5, 0.9) * c, -2.0 * str, 4.5);
+    }
   }
 
   function updateAct(dt) {
@@ -260,6 +286,7 @@
           if (Math.random() < 0.5) SFX.dig();
         }
         ham.dust = Math.min(1, ham.dust + dt * 0.1);
+        ham.grit = Math.min(1, ham.grit + dt * 0.02);
         if (a.t > a.dur) done();
         break;
       }
@@ -268,6 +295,15 @@
         var tt = a.t, i = 0, acc = 0;
         while (i < BATH.length - 1 && tt > acc + BATH[i].d) { acc += BATH[i].d; i++; }
         var seg = BATH[i], u = clamp((tt - acc) / seg.d, 0, 1);
+        if (a.segI !== i) {
+          a.segI = i;
+          if (seg.k.charAt(0) === 'w') {
+            // ごろんと背中・脇が砂についた瞬間：体がやわらかくつぶれて、ぷるん
+            ham.softV += 5.5; p.sqv += 1.3;
+            stampImprint(ham.x, ham.z, 0.45);
+          }
+          if (seg.k === 'up') stampImprint(ham.x, ham.z, 0.8);
+        }
         var ang = 0, wr = 0;
         var vig = 1 + (a.vigor || 0);
         a.vigor = Math.max(0, (a.vigor || 0) - dt * 0.8);
@@ -286,17 +322,18 @@
           case 'wr3': ang = Math.PI + 1.55 + 0.3 * vig * Math.sin(u * seg.d * TAU * 3.4); wr = 1; break;
           case 'up': ang = lerp(Math.PI + 1.55, TAU, ease(u)); break;
         }
-        a.ang = ang;
+        a.ang = ang; a.wr = wr;
         p.roll = -dir * ang;
         // 足をばたばた
         var on = Math.sin(ang);
         var back = -Math.cos(ang);
         var pp = T * TAU * 6;
-        var outF = 0.04 + 0.12 * Math.max(0, back) + 0.05 * Math.abs(on);
-        pw.fl.o = [0.12 * Math.sin(pp), -outF + 0.07 * Math.cos(pp), 0];
-        pw.fr.o = [0.12 * Math.sin(pp + 2), -outF + 0.07 * Math.cos(pp + 2), 0];
-        pw.hl.o = [0.14 * Math.sin(pp + 1), -outF + 0.06 * Math.cos(pp + 1), 0];
-        pw.hr.o = [0.14 * Math.sin(pp + 3), -outF + 0.06 * Math.cos(pp + 3), 0];
+        // 仰向け・横向きの時は、足を体（おなかの毛）に寄せて小さくばたばた
+        var inF = 0.22 * Math.max(0, back) + 0.12 * Math.abs(on);
+        pw.fl.o = [0.12 * Math.sin(pp), inF + 0.05 * Math.cos(pp), 0];
+        pw.fr.o = [0.12 * Math.sin(pp + 2), inF + 0.05 * Math.cos(pp + 2), 0];
+        pw.hl.o = [0.14 * Math.sin(pp + 1), inF + 0.045 * Math.cos(pp + 1), 0];
+        pw.hr.o = [0.14 * Math.sin(pp + 3), inF + 0.045 * Math.cos(pp + 3), 0];
         tg.squint = 0.5 * wr;
         tg.earFold = 0.6;
         // 転がるたびに砂が舞い、毛が少しずつふわふわに
@@ -305,6 +342,7 @@
           var gain = 0.047 * wr * dt * vig;
           if (!ham.poofed) ham.F = Math.min(ham.F + gain, POOF_AT);
           ham.dust = Math.min(1, ham.dust + dt * 0.35);
+          ham.grit = Math.min(1, ham.grit + dt * 0.12 * wr * vig);
           a.fx = (a.fx || 0) - dt;
           if (a.fx <= 0) {
             a.fx = 0.06 / vig;
@@ -314,32 +352,44 @@
           if (a.snd <= 0) { a.snd = rand(0.22, 0.34); SFX.swish(0.7 + 0.3 * wr); }
           if (Math.random() < dt * 8) SFX.sand(0.6);
           a.dn = (a.dn || 0) - dt;
-          if (a.dn <= 0) { a.dn = 0.25; sand.dent(ham.x, ham.z, 1.8 * PPC * depthK(ham.z), 0.55 * vig, 26); }
+          if (a.dn <= 0) { a.dn = 0.3; stampImprint(ham.x, ham.z, 0.12 * vig); }
         }
         if (a.t >= a.dur) {
           p.roll = 0;
           ham.bathCount++;
+          ham.pant = 1;
           if (!ham.poofed && ham.F >= POOF_AT - 1e-3) { ham.needShake = true; }
           else if (!ham.poofed && T > 50 && !ham.everPoofed) { ham.F = POOF_AT; ham.needShake = true; }
-          if (!ham.needShake) planPush({ type: 'shake', dur: 0.55, big: false });
+          if (!ham.needShake) planPush({ type: 'shake', dur: 1.0, big: false });
           done();
         }
         break;
       }
       case 'shake': {
-        var amp = (a.big ? 0.5 : 0.32) * (1 - ease(a.t / a.dur) * 0.7);
-        var sh = Math.sin(a.t * TAU * 10.5) * amp;
+        // 起き上がって、ぶるぶるっ（毛の砂がぱらぱら落ちる）
+        var rise = smooth(0, 0.2, a.t) * (1 - smooth(a.dur - 0.18, a.dur, a.t));
+        tg.pitch = 0.2 * rise; tg.stretch = 1 - 0.05 * rise; tg.headPitch = 0.1 * rise;
+        var on = smooth(0.12, 0.22, a.t);
+        var amp = (a.big ? 0.5 : 0.36) * on * (1 - ease((a.t - 0.12) / (a.dur - 0.12)) * 0.7);
+        var sh = Math.sin((a.t - 0.12) * TAU * 10.5) * amp;
         p.roll = sh;
         tg.headRoll = -sh * 0.5;
         ham.shakeV = [0, 0, -sh * 0.9];
         tg.squint = 0.7;
-        if (a.t < dt * 1.5) { SFX.shake(); }
+        if (!a.snd && a.t > 0.12) { a.snd = true; SFX.shake(); }
         a.fx = (a.fx || 0) - dt;
-        if (a.fx <= 0) {
+        if (a.fx <= 0 && a.t > 0.12) {
           a.fx = 0.06;
           var k2 = depthK(ham.z);
-          sand.puff(ham.x + rand(-2, 2) * PPC * k2, ham.z + rand(-6, 6), rand(1, 2.6) * PPC * k2, rand(30, 56) * k2, rand(1.0, 1.8), rand(-50, 50), 0, 0.18 + ham.dust * 0.25);
-          sand.spray(ham.x + rand(-1.5, 1.5) * PPC * k2, ham.z, 2, 160, rand(-1, 1), 0, 0.6);
+          sand.puff(ham.x + rand(-2, 2) * PPC * k2, ham.z + rand(-6, 6), rand(1, 2.6) * PPC * k2, rand(30, 56) * k2, rand(1.0, 1.8), rand(-50, 50), 0, 0.14 + ham.dust * 0.25);
+        }
+        if (a.t > 0.12) {
+          var lose = ham.grit * dt * (a.big ? 4.0 : 1.6) * on;
+          ham.grit -= lose;
+          a.acc = (a.acc || 0) + lose * 420 + dt * (a.big ? 14 : 6);
+          while (a.acc >= 1) { a.acc -= 1; dropGrit(sh * 2); }
+          a.pat = (a.pat || 0) - dt;
+          if (a.pat <= 0) { a.pat = 0.2; SFX.patter(0.3 + ham.grit * 1.5); }
         }
         ham.dust = Math.max(0, ham.dust - dt * 1.2);
         if (a.t > a.dur) {
@@ -406,7 +456,7 @@
     ham.poofed = true; ham.everPoofed = true; ham.poofTime = T;
     ham.poofHold = 24;
     ham.p.sqv -= 2.6;
-    ham.dust = 0;
+    ham.dust = 0; ham.grit = 0; ham.glowFlash = 1;
     var k = depthK(ham.z);
     // 大きな砂ぼこりの輪
     for (var i = 0; i < 26; i++) {
@@ -422,6 +472,14 @@
   }
 
   // ------------------------------------------------------------ 毎フレームの細かな生き物らしさ
+  function startListen() {
+    ham.listenT = rand(8, 15);
+    ham.listen = 1.4;
+    ham.listenDir = Math.random() < 0.5 ? 1 : -1;
+    ham.sniffing = Math.max(ham.sniffing, 0.5);
+  }
+  SFX.onBird = startListen;
+
   function updateHamster(dt) {
     var p = ham.p;
     ham.tg = { pitch: 0, headYaw: 0, headPitch: 0, headRoll: 0, stretch: 1, earFold: 0, earPerk: 0, squint: 0, mouth: 0 };
@@ -449,6 +507,7 @@
         ham.stepT = 0.13;
         sand.dent(ham.x + rand(-1.6, 1.6) * PPC, ham.z + rand(-6, 6), 7, 0.9, 5);
         if (Math.random() < 0.3) SFX.sand(0.25);
+        if (ham.grit > 0.04 && Math.random() < 0.5) { dropGrit(0); ham.grit = Math.max(0, ham.grit - 0.004); }
       }
     } else {
       p.hop = approach(p.hop, 0, 10, dt);
@@ -486,9 +545,26 @@
     ham.Fvel += (70 * (ham.F - ham.Fv) - 9 * ham.Fvel) * dt;
     ham.Fv += ham.Fvel * dt;
     ham.dust = Math.max(0, ham.dust - dt * 0.03);
-    // 呼吸
-    var calm = (a && (a.type === 'bathe' || a.type === 'walk' || a.type === 'follow')) ? 1.6 : 1;
-    ham.breathPh += dt * TAU * ham.breathRate * calm;
+    // 呼吸（じっとしている時ほど、おなかがゆっくり大きくふくらむ。砂浴びの後はしばらく速い）
+    var busy = a && (a.type === 'bathe' || a.type === 'walk' || a.type === 'follow' || a.type === 'shake' || a.type === 'dig');
+    ham.pant = Math.max(0, ham.pant - dt * 0.09);
+    ham.breathPh += dt * TAU * (1.15 + 1.2 * ham.pant) * (busy ? 1.5 : 1);
+    ham.breathAmp = approach(ham.breathAmp, busy ? 0.026 : 0.05 - 0.012 * ham.pant, 3, dt);
+    // 体のやわらかさ：寝転ぶと接地面がむにっとつぶれ、座るとお餅のように少し広がる
+    var softT = 0.22;
+    if (a) {
+      if (a.type === 'bathe') {
+        var ang = a.ang || 0;
+        var lying = smooth(0.5, 1.4, ang) * (1 - smooth(TAU - 1.1, TAU - 0.35, ang));
+        softT = lerp(0.22, 0.85, lying) + (a.wr || 0) * 0.22 * Math.sin(T * TAU * 3.1);
+      } else if (a.type === 'walk' || a.type === 'follow') softT = moving ? 0.08 : 0.22;
+      else if (a.type === 'rear' || a.type === 'yawn' || a.type === 'shake') softT = 0.05;
+      else if (a.type === 'dig') softT = 0.16;
+    }
+    softT += 0.05 * Math.sin(ham.breathPh) * (busy ? 0.3 : 1);
+    ham.softV += (150 * (softT - ham.soft) - 12 * ham.softV) * dt;
+    ham.soft += ham.softV * dt;
+    ham.glowFlash = Math.max(0, ham.glowFlash - dt * 0.6);
     // まばたき
     ham.blinkT -= dt;
     if (ham.blinkT <= 0 && ham.blinking < 0) { ham.blinking = 0; ham.blinkT = rand(2.2, 6); }
@@ -502,12 +578,37 @@
     if (ham.sniffT <= 0) { ham.sniffT = rand(1.2, 3.5); ham.sniffing = rand(0.5, 1.3); }
     if (ham.sniffing > 0) ham.sniffing -= dt;
     ham.sniffAmt = approach(ham.sniffAmt, ham.sniffing > 0 ? 1 : 0, 12, dt);
-    // 耳ぴくっ
+    // 耳ぴくっ（ときどき 2 回つづけて）
     ham.earT -= dt;
-    if (ham.earT <= 0) { ham.earT = rand(1.5, 5); ham.earTw = 1; ham.earSide = Math.random() < 0.5 ? 1 : -1; }
+    if (ham.earT <= 0) {
+      ham.earTw = 1;
+      if (ham.earDouble) { ham.earDouble = false; ham.earT = rand(1.2, 4.5); }
+      else {
+        ham.earSide = Math.random() < 0.5 ? 1 : -1;
+        if (Math.random() < 0.35) { ham.earDouble = true; ham.earT = 0.22; } else ham.earT = rand(1.2, 4.5);
+      }
+    }
     ham.earTw = Math.max(0, ham.earTw - dt * 6);
-    var tw = Math.sin(ham.earTw * Math.PI) * 0.35;
+    var tw = Math.sin(ham.earTw * Math.PI) * 0.42;
     p.earL = ham.earSide < 0 ? tw : 0; p.earR = ham.earSide > 0 ? tw : 0;
+    // 耳の向き：まわりの音を聞くように、左右べつべつに少しずつ向きを変える
+    ham.earSwT -= dt;
+    if (ham.earSwT <= 0) {
+      ham.earSwT = rand(0.6, 2.2);
+      ham.earSwTgtL = rand(-0.3, 0.35);
+      ham.earSwTgtR = Math.random() < 0.6 ? ham.earSwTgtL + rand(-0.12, 0.12) : rand(-0.3, 0.35);
+    }
+    ham.listenT -= dt;
+    if (ham.listenT <= 0) startListen();
+    var swL = ham.earSwTgtL, swR = ham.earSwTgtR;
+    if (ham.listen > 0) {
+      // 何かの音に気づいて、両耳をそちらへ
+      ham.listen -= dt;
+      swL = swR = 0.55 * ham.listenDir;
+      p.earPerk = approach(p.earPerk, 1, 8, dt);
+      if (!rolling) { p.headYaw = approach(p.headYaw, 0.16 * ham.listenDir, 4, dt); p.headPitch = approach(p.headPitch, 0.1, 4, dt); }
+    }
+    p.earSwL = approach(p.earSwL, swL, 7, dt); p.earSwR = approach(p.earSwR, swR, 7, dt);
     // なでる（指の跡がゆっくり戻る）
     ham.pet.a = approach(ham.pet.a, ham.petting ? 1 : 0, ham.petting ? 14 : 3, dt);
     // 歩ける範囲
@@ -525,7 +626,13 @@
     pose.yaw = ham.yaw; pose.roll = p.roll; pose.pitch = p.pitch;
     pose.headYaw = p.headYaw; pose.headPitch = p.headPitch + Math.sin(T * TAU * 7.5) * 0.02 * ham.sniffAmt;
     pose.headRoll = p.headRoll;
-    pose.breath = Math.sin(ham.breathPh) * 0.022;
+    var bp = ham.breathPh;
+    pose.breath = (Math.sin(bp) + 0.28 * Math.sin(2 * bp - 0.6)) * ham.breathAmp * 0.85;
+    pose.soft = Math.max(0, ham.soft);
+    pose.grit = ham.grit;
+    pose.glow = Math.min(1.4, 0.95 * Pm + 0.6 * ham.glowFlash);
+    pose.air = 0.12 + 0.9 * Pm;
+    pose.earSwL = p.earSwL; pose.earSwR = p.earSwR;
     pose.stretch = p.stretch;
     pose.squash = p.squash;
     pose.hop = p.hop;
@@ -1018,16 +1125,16 @@
       HR.render(po, { ppc: devPpc, ox: ox, oy: oy });
       var sc = 1 / (hamDevPpc / PPC);
       var hx = ham.x - ox * sc, hy = baseY - oy * sc, hw = cw * sc, hh = ch * sc;
-      var soft = Math.min(1, po.curl || 0);
-      if (soft > 0.02) {
+      var fuzz = Math.min(1, po.curl || 0);
+      if (fuzz > 0.02) {
         // ふわふわの「もや」：ぼかした毛を後ろに広げ、上にもうっすら重ねる
         var hs = softLayers(HR.canvas);
         var e = hw * 0.022;
-        ctx.globalAlpha = 0.85 * soft;
+        ctx.globalAlpha = 0.85 * fuzz;
         ctx.drawImage(hs[3], hx - e, hy - e * 1.3, hw + 2 * e, hh + 2 * e);
         ctx.globalAlpha = 1;
         ctx.drawImage(HR.canvas, hx, hy, hw, hh);
-        ctx.globalAlpha = 0.3 * soft;
+        ctx.globalAlpha = 0.3 * fuzz;
         ctx.drawImage(hs[1], hx, hy, hw, hh);
         ctx.globalAlpha = 1;
       } else {

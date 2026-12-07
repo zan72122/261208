@@ -81,6 +81,38 @@
     this.dirty = true;
   };
 
+  // 体の形のくぼみ（後ろが太く頭の側が細い楕円）。底は平らで、ふちは押しのけた砂で少し盛り上がる。
+  // str は 0〜1：何度押しても深さは depth まで（転がるたびに形がはっきりしていく）
+  Sand.prototype.carve = function (x, y, L, W, depth, dir, str) {
+    var N = this.NX, H = this.H;
+    var i0 = Math.max(0, Math.floor((x - L * 1.5 - this.x0) / this.cw));
+    var i1 = Math.min(N - 1, Math.ceil((x + L * 1.5 - this.x0) / this.cw));
+    var j0 = Math.max(0, Math.floor((y - W * 1.6 - this.y0) / this.ch));
+    var j1 = Math.min(this.NZ - 1, Math.ceil((y + W * 1.6 - this.y0) / this.ch));
+    for (var j = j0; j <= j1; j++) {
+      var cy = this.y0 + (j + 0.5) * this.ch;
+      for (var i = i0; i <= i1; i++) {
+        var cx = this.x0 + (i + 0.5) * this.cw;
+        var u = (cx - x) / L * dir;
+        var w = W * (1 - 0.3 * Math.max(0, u));
+        var v = (cy - y) / w;
+        var e = Math.sqrt(u * u + v * v);
+        if (e > 1.5) continue;
+        var k = j * N + i;
+        if (e < 1) {
+          var t = e < 0.72 ? 0 : (e - 0.72) / 0.28;
+          t = t * t * (3 - 2 * t);
+          var hole = -depth * (1 - t);
+          if (H[k] > hole) H[k] += (hole - H[k]) * str;
+        } else {
+          var r = (e - 1) / 0.5;
+          H[k] = Math.min(40, H[k] + depth * 0.1 * str * Math.sin(Math.min(1, r) * Math.PI) * (1 - r * 0.5));
+        }
+      }
+    }
+    this.dirty = true;
+  };
+
   // くぼみ＋まわりの盛り上がり（押しのけた砂）
   Sand.prototype.dent = function (x, y, r, depth, ry) {
     ry = ry || r * 0.55;
@@ -92,7 +124,7 @@
     this.relaxT += dt;
     if (this.relaxT > 0.25) {
       // ゆっくり均される
-      var k = 0.035 * this.relaxT / 0.25;
+      var k = 0.016 * this.relaxT / 0.25;
       this.relaxT = 0;
       var N = this.NX, M = this.NZ, H = this.H, T = this.tmp;
       for (var j = 1; j < M - 1; j++) {
@@ -136,6 +168,7 @@
   };
 
   var GRAIN_COLS = ['#efe3cb', '#e4d4b6', '#f6eee0', '#d6c4a2', '#e9dcc2', '#cdb894'];
+  var DROP_COLS = ['#d9c49c', '#cbb48a', '#e6d6b4', '#bfa57c', '#f1e6cc'];
   Sand.prototype.spray = function (x, z, n, power, dirx, dirz, up) {
     up = up === undefined ? 1 : up;
     for (var i = 0; i < n; i++) {
@@ -151,6 +184,16 @@
         bounce: 1, rest: 0
       });
     }
+  };
+
+  // 毛から落ちる砂粒（高さ h から、ぱらぱらと）
+  Sand.prototype.drop = function (x, z, h, vx, vz, vh, size) {
+    if (this.grains.length > 900) this.grains.shift();
+    this.grains.push({
+      x: x, z: z, h: h, vx: vx, vz: vz, vh: vh,
+      s: size || (1.4 + Math.random() * 1.8), c: DROP_COLS[(Math.random() * DROP_COLS.length) | 0],
+      bounce: 1, rest: 0, streak: true
+    });
   };
 
   Sand.prototype.puff = function (x, z, h, r, life, vx, vz, alpha) {
@@ -180,7 +223,7 @@
           var a = Math.min(1, v * 1.5);
           d[o] = 255; d[o + 1] = 251; d[o + 2] = 242; d[o + 3] = Math.min(255, a * 120);
         } else {
-          var b = Math.min(1, -v * 1.3 + cav * 0.15);
+          var b = Math.min(1, -v * 1.3 + cav * 0.3);
           d[o] = 110; d[o + 1] = 88; d[o + 2] = 62; d[o + 3] = Math.min(255, b * 125);
         }
         if (v > 0 && cav > 0.1) { d[o + 3] = Math.max(0, d[o + 3] - cav * 40); }
@@ -207,6 +250,13 @@
       var alpha = p.rest > 0 ? 1 - p.rest / 0.25 : 1;
       ctx.globalAlpha = alpha;
       ctx.fillStyle = p.c;
+      if (p.streak && p.h > 2 && p.vh < -120) {
+        // 落ちている粒は、動きの向きに少し尾を引く（ぱらぱら）
+        var ln = Math.min(12, -p.vh * 0.016);
+        ctx.globalAlpha = alpha * 0.55;
+        ctx.fillRect(p.x - p.s * 0.35, base - p.h - ln, p.s * 0.7, ln);
+        ctx.globalAlpha = alpha;
+      }
       ctx.fillRect(p.x - p.s * 0.5, base - p.h - p.s * 0.5, p.s, p.s);
       if (p.h > 3) {
         ctx.globalAlpha = 0.12 * alpha;

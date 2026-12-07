@@ -142,6 +142,16 @@
       var t = this.now();
       for (var i = 0; i < 8; i++) this._noise(t + i * 0.07, 0.07, 'bandpass', 1500 + (i % 2) * 900, 1.2, 0.14, 0.01);
     },
+    // ぱらぱら（毛から砂が落ちる）
+    patter: function (amt) {
+      if (!this.started) return;
+      amt = amt === undefined ? 1 : amt;
+      var t = this.now();
+      var n = 3 + ((amt * 7) | 0);
+      for (var i = 0; i < n; i++) {
+        this._noise(t + Math.random() * 0.45, 0.018 + Math.random() * 0.02, 'bandpass', 4200 + Math.random() * 3800, 2.5, (0.035 + Math.random() * 0.04) * Math.min(1, 0.4 + amt), 0.002);
+      }
+    },
     // なでる
     stroke: function () {
       if (!this.started) return;
@@ -170,6 +180,7 @@
         var n = 2 + ((Math.random() * 3) | 0);
         var base = 3200 + Math.random() * 900;
         for (var k = 0; k < n; k++) this._tone(tb + k * 0.13, 0.09, 'sine', base, base * 1.35, 0.018, 0.01);
+        if (this.onBird) this.onBird();
       }
     }
   };
