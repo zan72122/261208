@@ -32,9 +32,48 @@
     },
   };
 
+  // ---------- ten individuals: coat colour, pattern and build differ a little for each ----------
+  // base: coat; light/tint: colour shift; stripeW/stripeK: dorsal stripe width/darkness; arch: height of the
+  // three belly arches; belly: white belly line shift; crown: dark patch on the head; cheek: size of white cheek;
+  // winter: patches of white winter coat (Djungarians whiten in winter); tick: grey guard hairs (pearl ticking);
+  // fat/head: body build; size: overall size used in the game.
+  const INDIV = [
+    { base: 'normal', light: 1.0, tint: [1, 1, 1], stripeW: 1.35, stripeK: 1.0, arch: 1.0, belly: 0, crown: 0.55, cheek: 0, winter: 0, fat: 1.04, head: 1.0, size: 1.04 },
+    { base: 'pearl', light: 1.0, tint: [1, 1, 1], stripeW: 0.85, stripeK: 0.7, arch: 0.8, belly: 0, crown: 0.1, cheek: 0, winter: 0, tick: 0.13, fat: 0.98, head: 1.02, size: 0.94 },
+    { base: 'normal', light: 1.1, tint: [1.07, 1.0, 0.9], stripeW: 0.8, stripeK: 0.85, arch: 1.35, belly: 0.05, crown: 0.2, cheek: 0.05, winter: 0, fat: 1.12, head: 0.98, size: 1.09 },
+    { base: 'sapphire', light: 0.95, tint: [0.98, 0.98, 1.03], stripeW: 1.1, stripeK: 1.0, arch: 1.0, belly: -0.03, crown: 0.4, cheek: 0, winter: 0, fat: 1.0, head: 1.0, size: 0.99 },
+    { base: 'pudding', light: 0.97, tint: [1.02, 0.97, 0.9], stripeW: 1.0, stripeK: 0.9, arch: 1.1, belly: 0, crown: 0.25, cheek: 0, winter: 0, fat: 1.08, head: 1.0, size: 1.03 },
+    { base: 'normal', light: 0.82, tint: [0.97, 0.98, 1.0], stripeW: 1.6, stripeK: 1.0, arch: 0.75, belly: -0.06, crown: 0.9, cheek: -0.04, winter: 0, fat: 0.95, head: 1.05, size: 0.87 },
+    { base: 'pearl', light: 0.97, tint: [0.97, 0.98, 1.02], stripeW: 1.2, stripeK: 1.0, arch: 1.0, belly: 0, crown: 0.35, cheek: 0, winter: 0, tick: 0.36, fat: 1.02, head: 0.98, size: 1.0 },
+    { base: 'sapphire', light: 1.1, tint: [1.02, 0.99, 1.04], stripeW: 0.75, stripeK: 0.7, arch: 1.4, belly: 0.06, crown: 0.0, cheek: 0.06, winter: 0, fat: 1.06, head: 0.97, size: 1.06 },
+    { base: 'pudding', light: 1.12, tint: [1.0, 1.02, 1.06], stripeW: 0.7, stripeK: 0.55, arch: 0.9, belly: 0.03, crown: 0.0, cheek: 0.04, winter: 0, fat: 0.97, head: 1.03, size: 0.91 },
+    { base: 'normal', light: 1.04, tint: [1, 1, 1.02], stripeW: 1.0, stripeK: 0.95, arch: 1.15, belly: 0.02, crown: 0.3, cheek: 0.02, winter: 0.75, fat: 1.0, head: 1.0, size: 1.0 },
+  ];
+  const cl = v => Math.max(0, Math.min(255, v));
+  function makePal(ind) {
+    const b = PAL[ind.base], P = {};
+    for (const k in b) P[k] = Array.isArray(b[k]) ? b[k].slice() : b[k];
+    const coat = ['back', 'side', 'backRoot', 'edge', 'eyeRing', 'earOut', 'earRim'];
+    for (const k of coat) P[k] = P[k].map((v, i) => cl(v * ind.light * ind.tint[i]));
+    P.stripe = P.stripe.map((v, i) => cl(lerp(P.side[i], v, ind.stripeK)));
+    P.stripeRoot = P.stripeRoot.map((v, i) => cl(lerp(P.backRoot[i], v, ind.stripeK)));
+    if (ind.tick != null) P.guardP = ind.tick;
+    return P;
+  }
+  // body build: scale the body and head ellipsoids
+  function buildBalls(balls, ind) {
+    return balls.map((b, i) => {
+      const body = i >= 4, k = body ? ind.fat : ind.head;
+      const r = body ? [b.r[0] * Math.sqrt(k), b.r[1] * k, b.r[2] * k] : b.r.map(v => v * k);
+      const c = body ? [b.c[0], b.c[1] - (k - 1) * 0.25, b.c[2]] : b.c.slice();
+      return Object.assign({}, b, { r, c });
+    });
+  }
+
   // Region (colour/length) function shared by all poses. Positions are in arc-length units from the nose.
-  function makeRegion(pal, pose) {
-    const ar = pose.arches; const aNeck = pose.aNeck, aTail = pose.aTail;
+  function makeRegion(pal, pose, ind) {
+    ind = ind || { stripeW: 1, arch: 1, belly: 0, crown: 0, cheek: 0, winter: 0 };
+    const ar = pose.arches; const aNeck = pose.aNeck, aTail = pose.aTail; const wseed = (ind.seed || 5) * 7 + 3;
     return function (info, cx) {
       const a = info.a, d = info.dorsal;
       const A = cx.anchors;
@@ -47,16 +86,16 @@
         eyeK = Math.max(eyeK, 1 - sstep(0.85, 1.75, dist));
       }
       const headness = 1 - sstep(aNeck - 0.2, aNeck + 0.08, a);
-      const muzzle = 1 - sstep(0.16, 0.36, a);
+      const muzzle = 1 - sstep(0.16 + (ind.cheek || 0), 0.36 + (ind.cheek || 0), a);
       let arch = 0; for (const ai of ar) arch += Math.exp(-Math.pow((a - ai) / 0.16, 2));
-      let thr = -0.16 + 0.2 * arch + (pose.bellyShift || 0);
+      let thr = -0.16 + 0.2 * arch * ind.arch + (pose.bellyShift || 0) + (ind.belly || 0);
       thr = lerp(thr, 0.1, headness);
       thr = lerp(thr, 0.55, muzzle);
       if (a > aTail - 0.35) thr = lerp(thr, 0.25, sstep(aTail - 0.35, aTail - 0.05, a));
       const belly = 1 - sstep(thr - 0.06, thr + 0.1, d);
       const edgeK = Math.exp(-Math.pow((d - (thr + 0.14)) / 0.07, 2)) * (1 - headness) * (1 - muzzle);
       const stripeOn = sstep(pose.aStripe0 + 0.1, pose.aStripe0 + 0.45, a) * (1 - sstep(aTail - 0.3, aTail - 0.08, a));
-      const sw = lerp(0.992, 0.978, sstep(aNeck - 0.1, aNeck + 0.3, a));
+      const sw = 1 - (1 - lerp(0.992, 0.978, sstep(aNeck - 0.1, aNeck + 0.3, a))) * ind.stripeW;
       const stripe = sstep(sw - 0.008, sw + 0.003, d) * stripeOn;
       const topK = sstep(0.15, 0.9, d) * (1 - 0.5 * sstep(0.88, 0.94, d));
       let tip = mix3(pal.side, pal.back, topK);
@@ -64,6 +103,15 @@
       tip = mix3(tip, pal.edge, edgeK * 0.75);
       tip = mix3(tip, pal.stripe, stripe);
       root = mix3(root, pal.stripeRoot, stripe);
+      // darker crown on the head that runs into the stripe
+      const crown = (ind.crown || 0) * headness * (1 - muzzle) * sstep(0.45, 0.92, d) * (1 - eyeK);
+      tip = mix3(tip, pal.stripe, crown * 0.6);
+      // white winter coat coming in, in soft patches
+      if (ind.winter) {
+        const wn = FurGen.noise3(info.p[0] * 3.2, info.p[1] * 3.2, info.p[2] * 3.2, wseed) + 0.5 * FurGen.noise3(info.p[0] * 7, info.p[1] * 7, info.p[2] * 7, wseed + 1);
+        const patch = sstep(-0.1, 0.3, wn) * ind.winter * (1 - stripe * 0.75) * (1 - headness * 0.4);
+        tip = mix3(tip, [238, 236, 231], patch); root = mix3(root, [214, 211, 208], patch * 0.8);
+      }
       tip = mix3(tip, pal.eyeRing, eyeK * 0.65 * (1 - belly));
       tip = mix3(tip, pal.belly, belly);
       root = mix3(root, pal.bellyRoot, belly);
@@ -138,6 +186,8 @@
     earF: { c: [-0.38, 0.05, -0.12], dir: [0.1, -0.75, -0.6] },
     pawFN: { c: [-0.6, 0.55, 0.1], dir: [-0.3, 0.6, 0.7] },
     pawFF: { c: [-0.6, 0.55, -0.1], dir: [-0.3, 0.6, -0.7] },
+    pawHN: { c: [0.45, 0.3, 0.22], dir: [0.45, 0.75, 0.5] },
+    pawHF: { c: [0.45, 0.3, -0.22], dir: [0.45, 0.75, -0.5] },
   };
   const CURL_COMMON = { bellyShift: -0.2, k: 3.2, balls: CURL_BALLS, spine: CURL_SPINE, aNeck: 0.8, aTail: 2.55, aStripe0: 0.45, arches: [1.2, 1.6, 2.0], eyesOpen: false, eyeR: 0.1, anchors: CURL_ANCH, asleep: true };
 
@@ -203,6 +253,8 @@
         earF: { c: [-0.5, -0.05, -0.13], dir: [0.15, -0.8, -0.55] },
         pawFN: { c: [-0.8, 0.45, 0.12], dir: [-0.5, 0.6, 0.6] },
         pawFF: { c: [-0.8, 0.45, -0.12], dir: [-0.5, 0.6, -0.6] },
+        pawHN: { c: [0.45, 0.3, 0.22], dir: [0.45, 0.75, 0.5] },
+        pawHF: { c: [0.45, 0.3, -0.22], dir: [0.45, 0.75, -0.5] },
       },
     }),
   };
@@ -219,33 +271,21 @@
     return Math.atan2(v[0], -v[1]);
   }
 
-  function renderPose(poseName, palName, seed) {
-    const pose = POSES[poseName], pal = PAL[palName];
-    const spec = Object.assign({}, pose, { region: makeRegion(pal, pose), seed: seed || 7, density: 2.2 });
+  // ind: an entry of INDIV (or a palette name for the plain coats)
+  function renderPose(poseName, ind, seed) {
+    if (typeof ind === 'string') ind = { base: ind, light: 1, tint: [1, 1, 1], stripeW: 1, stripeK: 1, arch: 1, belly: 0, crown: 0, cheek: 0, winter: 0, fat: 1, head: 1 };
+    const pose = POSES[poseName], pal = makePal(ind);
+    const spec = Object.assign({}, pose, { balls: buildBalls(pose.balls, ind), region: makeRegion(pal, pose, ind), seed: seed || 7, density: 2.2 });
+    const extra = {};
     if (pose.asleep) {
-      spec.underlay = (ctx, SS, cx) => {
-        for (const k of ['earF', 'earN']) {
-          const a = cx.anchors[k];
-          if (!a || a.nv[2] < -0.25) continue;
-          const ear = Extras.renderEar(pal, k === 'earN' ? 0.35 : 0, k === 'earN' ? 3 : 4);
-          const rot = earDir2(a, cx);
-          ctx.save(); ctx.translate(a.x * SS, a.y * SS); ctx.rotate(rot); ctx.scale(SS / ear.scale * 0.95, SS / ear.scale * 0.6);
-          ctx.drawImage(ear.canvas, -ear.baseX, -ear.baseY); ctx.restore();
-        }
-      };
-      spec.overlay = (ctx, SS, cx, h) => {
+      // ears, nose and whiskers are drawn at runtime (so they can twitch); bake closed eyes and tucked hands
+      spec.overlay = (ctx, SS, cx) => {
         const A = cx.anchors;
-        // tucked front paws
         for (const k of ['pawFF', 'pawFN']) {
           const a = A[k]; if (!visible(a, cx, 0.12)) continue;
           const paw = Extras.renderPaw('front', pal, k === 'pawFN' ? 9 : 10);
           ctx.save(); ctx.translate(a.x * SS, a.y * SS); ctx.rotate(earDir2(a, cx) + Math.PI); ctx.scale(SS / paw.scale * 0.8, SS / paw.scale * 0.8);
           ctx.drawImage(paw.canvas, -paw.ax, -paw.ay); ctx.restore();
-        }
-        if (visible(A.nose, cx, 0.12)) {
-          HamDraw.drawWhiskers(ctx, A.nose.x * SS - 4 * SS, A.nose.y * SS - 4 * SS, -1, 50 * SS, 0.5, 0.35, 4);
-          HamDraw.drawWhiskers(ctx, A.nose.x * SS + 4 * SS, A.nose.y * SS - 4 * SS, 1, 46 * SS, 1.5, 0.3, 4);
-          HamDraw.drawNose(ctx, A.nose.x * SS, A.nose.y * SS, 6.5 * SS, A.nose.nv[0] < -0.6 ? -1 : 0, 0);
         }
         for (const k of ['eyeN', 'eyeF']) {
           const a = A[k]; if (!visible(a, cx, 0.06) || a.nv[2] < 0.2) continue;
@@ -261,12 +301,16 @@
           ctx.beginPath(); ctx.moveTo(-r * 0.9, -r * 0.02); ctx.quadraticCurveTo(0, r * 0.36, r * 0.9, -r * 0.02); ctx.stroke();
           ctx.restore();
         }
+        // runtime hints: ear direction, which parts are visible
+        for (const k of ['earF', 'earN']) { const a = A[k]; if (a) extra[k] = { ang: +earDir2(a, cx).toFixed(3), vis: a.nv[2] >= -0.25 ? 1 : 0 }; }
+        extra.nose = { vis: visible(A.nose, cx, 0.12) ? 1 : 0, side: A.nose && A.nose.nv[0] < -0.6 ? -1 : 0 };
+        for (const k of ['pawHN', 'pawHF']) { const a = A[k]; if (a) extra[k] = { ang: +earDir2(a, cx).toFixed(3), vis: visible(a, cx, 0.2) ? 1 : 0 }; }
       };
     }
     const res = render(spec);
-    res.pose = poseName; res.pal = palName;
+    res.pose = poseName; res.pal = pal; res.extra = extra;
     return res;
   }
 
-  global.Hams = { PAL, POSES, renderPose, makeRegion };
+  global.Hams = { PAL, POSES, INDIV, makePal, renderPose, makeRegion };
 })(window);

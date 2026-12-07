@@ -27,7 +27,7 @@
 
   // ---------------------------------------------------------------- canvas
   const cvs = document.getElementById('c');
-  const ctx = cvs.getContext('2d');
+  let ctx = cvs.getContext('2d');
   let VW = 0, VH = 0, DPR = 1, SC = 1, OX = 0, OY = 0, VX0 = 130, VX1 = 1470;
   function resize() {
     VW = window.innerWidth; VH = window.innerHeight;
@@ -75,35 +75,54 @@
   const SLEEP_POSES = { sleepSide: 1, sleepBack: 1, sleepFront: 1 };
 
   // ---------------------------------------------------------------- dango slots (design px around the nest)
+  // dir: +1 = head to the right. Two pairs lie head to head with their noses touching (4-5 and 7-8).
+  // feet: hind feet that poke out of the gaps (N = near side, F = far side)
   const SLOTS = [
-    { dx: -172, lift: 0, dd: -0.03, pose: 'sleepSide', dir: -1, row: 0, sup: [] },
-    { dx: -58, lift: 0, dd: 0.035, pose: 'sleepFront', dir: -1, row: 0, sup: [] },
-    { dx: 58, lift: 0, dd: 0.035, pose: 'sleepFront', dir: 1, row: 0, sup: [] },
-    { dx: 172, lift: 0, dd: -0.03, pose: 'sleepSide', dir: 1, row: 0, sup: [] },
-    { dx: -116, lift: 78, dd: -0.005, pose: 'sleepBack', dir: -1, row: 1, sup: [0, 1] },
-    { dx: 0, lift: 86, dd: 0.01, pose: 'sleepSide', dir: -1, row: 1, sup: [1, 2] },
-    { dx: 116, lift: 78, dd: -0.005, pose: 'sleepBack', dir: 1, row: 1, sup: [2, 3] },
-    { dx: -58, lift: 152, dd: 0, pose: 'sleepSide', dir: 1, row: 2, sup: [4, 5] },
-    { dx: 58, lift: 152, dd: 0, pose: 'sleepBack', dir: -1, row: 2, sup: [5, 6] },
-    { dx: 0, lift: 216, dd: 0.004, pose: 'sleepFront', dir: 1, row: 3, sup: [7, 8] },
+    { dx: -152, lift: 10, dd: -0.03, pose: 'sleepSide', dir: -1, row: 0, sup: [], feet: [] },
+    { dx: -48, lift: 18, dd: 0.035, pose: 'sleepBack', dir: 1, row: 0, sup: [], feet: [] },
+    { dx: 48, lift: 18, dd: 0.035, pose: 'sleepFront', dir: -1, row: 0, sup: [], feet: [] },
+    { dx: 152, lift: 10, dd: -0.03, pose: 'sleepSide', dir: 1, row: 0, sup: [], feet: [] },
+    { dx: -105, lift: 94, dd: -0.005, pose: 'sleepSide', dir: 1, row: 1, sup: [0, 1], feet: ['N'] },
+    { dx: 12, lift: 96, dd: 0.01, pose: 'sleepSide', dir: -1, row: 1, sup: [1, 2], feet: ['N', 'F'] },
+    { dx: 126, lift: 90, dd: -0.005, pose: 'sleepBack', dir: 1, row: 1, sup: [2, 3], feet: ['N'] },
+    { dx: -58, lift: 164, dd: 0, pose: 'sleepSide', dir: 1, row: 2, sup: [4, 5], feet: ['N'] },
+    { dx: 58, lift: 164, dd: 0.002, pose: 'sleepSide', dir: -1, row: 2, sup: [5, 6], feet: ['N', 'F'] },
+    { dx: 0, lift: 230, dd: 0.004, pose: 'sleepFront', dir: -1, row: 3, sup: [7, 8], feet: ['N'] },
   ];
+  const PAIRS = [[4, 5], [7, 8]];
   const SLOT_ORDER = [1, 2, 0, 3, 5, 4, 6, 7, 8, 9];
-  SLOTS.forEach((s, i) => { s.rot = [0.08, -0.05, 0.06, -0.1, 0.12, -0.04, -0.13, 0.1, -0.09, 0.03][i]; s.dx += [6, -4, 3, -8, 8, 0, -6, 5, -7, 3][i]; s.lift += [0, 0, 0, 0, -4, 2, -6, 0, 3, -2][i]; s.size = [1.04, 1.0, 1.02, 1.05, 1.0, 1.03, 0.98, 1.0, 1.02, 0.97][i]; });
+  SLOTS.forEach((s, i) => {
+    s.rot = [0.06, -0.04, 0.05, -0.09, 0.03, -0.03, -0.11, 0.02, -0.02, 0.03][i];
+    s.dx += [4, -2, 2, -6, 0, 0, -5, 0, 0, 2][i]; s.lift += [0, 0, 0, 0, 0, 0, -6, 0, 0, -2][i];
+    // the breath travels through the pile like a slow wave (bottom left -> top right)
+    s.wave = 0.006 * (s.dx + 160) + 0.005 * s.lift;
+    s.pair = -1; for (const [a, b] of PAIRS) { if (a === i) s.pair = b; if (b === i) s.pair = a; }
+    s.above = [];
+  });
+  SLOTS.forEach((s, i) => s.sup.forEach(j => SLOTS[j].above.push(i)));
   const slotOwner = new Array(SLOTS.length).fill(null);
   const slotLift = SLOTS.map(() => 0);
+  // how the pile has shifted after roll-overs (current value eases toward the target)
+  const slotDyn = SLOTS.map(() => ({ dx: 0, lift: 0, rot: 0, tdx: 0, tlift: 0, trot: 0 }));
+  const slotLiftT = SLOTS.map(s => s.lift);
+  const dangoZ = i => DANGO.d + 0.001 + SLOTS[i].row * 0.004 + SLOTS[i].dd * 0.1;
+  const SLEEPING = { sleep: 1, poke: 1, roll: 1 };
 
   // ---------------------------------------------------------------- world
   const W = {
     t: 0, phase: 'night', phaseT: 0, cycle: 0, sky: 0, warm: 0,
     gatherNext: 0, wakeNext: 0, dangoPh: 0, dangoAmp: 0.03, sighK: 0, bloomT: -1, prevBreathSin: 0,
     fogStrength: 0, wheelA: 0, wheelV: 0, interacted: false, lastWipeT: -99, bloomDone: false, firstBloomAt: -1,
+    earTwT: 3, rollT: 12, pairT: 0,
   };
   const hams = [], seeds = [], parts = [], ripples = [], drops = [], snow = [], motes = [], birds = [];
 
-  const PALS = ['normal', 'pearl', 'normal', 'sapphire', 'pudding', 'normal', 'pearl', 'sapphire', 'pudding', 'normal'];
+  // ten individuals: each has its own coat, pattern and size (see tools/hamsters.js INDIV)
   function makeHam(i) {
+    const iv = (META.indiv && META.indiv[i]) || { size: 1 };
     const h = {
-      id: i, pal: PALS[i], size: rand(0.93, 1.05),
+      id: i, pal: 'i' + i, size: iv.size, spose: 'sleepSide', sdir: 1, wsx: 1, wsy: 1, wsxT: 1, wsyT: 1, pawTw: 0, pawTwV: 0, earDouble: 0, rollSpin: 1, rollDone: false,
+      deco: null, decoK: 0, decoSig: '', decoStable: 0,
       x: rand(200, 1400), d: rand(0.15, 0.9), lift: 0, dir: Math.random() < 0.5 ? -1 : 1,
       pose: 'walk', prevPose: null, poseK: 1,
       state: 'idle', st: 0, dur: rand(0.5, 2.5), sub: null,
@@ -120,7 +139,7 @@
 
   // ---------------------------------------------------------------- helpers: sprite meta
   const SPR = (h, pose) => META.sprites['ham_' + (pose || h.pose) + '_' + h.pal];
-  function hamScale(h) { return dScale(h.d) * HB * h.size * (inDango(h) ? SLOTS[h.slot].size * 1.06 : 1) * (1 + (h.liftK || 0) * 0.1); }
+  function hamScale(h) { return dScale(h.d) * HB * h.size * (inDango(h) ? 1.06 : 1) * (1 + (h.liftK || 0) * 0.1); }
   function footY(h) { return groundY(h.d) - h.lift; }
   function setPose(h, p) { if (h.pose === p) return; h.prevPose = h.pose; h.pose = p; h.poseK = 0; }
   function setState(h, s, dur) { h.state = s; h.st = 0; h.dur = dur == null ? 1 : dur; }
@@ -166,6 +185,76 @@
     ctx.save(); ctx.globalAlpha = alpha == null ? 1 : alpha; ctx.translate(x, y); ctx.rotate(rot || 0); const k = (s || 1) / pm.s; ctx.scale(k, k);
     ctx.drawImage(img, -pm.ax, -pm.ay); ctx.restore(); ctx.globalAlpha = 1;
   }
+  // sleeping hamsters: ears, nose, whiskers and poking-out feet are separate so they can twitch
+  // ears of a sleeping hamster: small flaps folded back, behind the eye along the line nose -> eye,
+  // kept on the head (inside the outline, or just at its edge so the far one peeks out)
+  function spriteIn(P, x, y) {
+    let c = false; const n = P.length / 5;
+    for (let i = 0, j = n - 1; i < n; j = i++) { const xi = P[i * 5], yi = P[i * 5 + 1], xj = P[j * 5], yj = P[j * 5 + 1]; if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) c = !c; }
+    return c;
+  }
+  function sleepEarPos(m, key) {
+    m._ears = m._ears || {};
+    if (m._ears[key] !== undefined) return m._ears[key];
+    const e = m.anchors[key === 'earN' ? 'eyeN' : 'eyeF'], n = m.anchors.nose;
+    let r = null;
+    if (e && n && m.poly) {
+      const vx = e.x - n.x, vy = e.y - n.y;
+      let k = 0.8, x = e.x + vx * k, y = e.y + vy * k;
+      while (k > 0.1 && !spriteIn(m.poly, x - vx * 0.08, y - vy * 0.08)) { k -= 0.05; x = e.x + vx * k; y = e.y + vy * k; }
+      r = Math.hypot(x - n.x, y - n.y) < 112 ? { x, y, ang: Math.atan2(vx, -vy) + 0.4, front: e.nz > 0.15 } : null;
+    }
+    return (m._ears[key] = r);
+  }
+  function sleepEar(h, pose, m, key, front) {
+    const p = sleepEarPos(m, key); if (!p || p.front !== front) return;
+    const iv = META.indiv[h.id] || {}, out = iv.earOut || [118, 100, 94], inn = iv.earIn || [196, 156, 152], rim = iv.earRim || [80, 66, 62], fur = iv.back || out;
+    const [x, y] = warpPt(h, pose, m, p.x, p.y);
+    const f = h.earFlick * (key === 'earN' ? 1 : 0.7);
+    const L = 25 * (1 + Math.max(0, f) * 0.45 - Math.max(0, -f) * 0.15), w = 21;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(p.ang + f * 0.5);
+    const flap = () => { ctx.beginPath(); ctx.moveTo(-w * 0.5, 2); ctx.bezierCurveTo(-w * 0.66, -L * 0.5, -w * 0.36, -L, w * 0.04, -L); ctx.bezierCurveTo(w * 0.5, -L * 0.98, w * 0.64, -L * 0.42, w * 0.5, 2); ctx.closePath(); };
+    flap();
+    const g = ctx.createLinearGradient(0, 2, 0, -L);
+    g.addColorStop(0, css(mixC(out, [40, 30, 28], 0.3))); g.addColorStop(0.55, css(out)); g.addColorStop(1, css(mixC(out, [255, 228, 222], 0.3)));
+    ctx.fillStyle = g; ctx.fill();
+    // a sliver of the pink inside at the opening (near ear), thin dark rim
+    if (key === 'earN') {
+      ctx.save(); flap(); ctx.clip();
+      ctx.fillStyle = css(inn, 0.75); ctx.beginPath(); ctx.ellipse(w * 0.3, -L * 0.5, w * 0.2, L * 0.42, 0.12, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+    flap(); ctx.lineWidth = 1.3; ctx.strokeStyle = css(rim, 0.8); ctx.stroke();
+    // fur growing over the base
+    ctx.lineCap = 'round'; ctx.lineWidth = 1.1;
+    for (let i = 0; i < 9; i++) { const xx = (i / 8 - 0.5) * w * 1.1; ctx.strokeStyle = css(mixC(fur, [255, 255, 255], (i % 3) * 0.12), 0.85); ctx.beginPath(); ctx.moveTo(xx, 5); ctx.lineTo(xx + (i % 2 ? 1.5 : -1.5), -3 - (i % 3) * 1.5); ctx.stroke(); }
+    ctx.restore();
+  }
+  function sleepFoot(h, pose, m, key) {
+    const a = m.anchors[key]; if (!a) return;
+    const [x, y] = warpPt(h, pose, m, a.x, a.y);
+    const dx = Math.sin(a.ang), dy = -Math.cos(a.ang);
+    const out = key === 'pawHN' ? 9 : 5;
+    drawPaw('hind', x + dx * out, y + dy * out, a.ang + Math.PI / 2 + h.pawTw * 0.35 * (key === 'pawHN' ? 1 : -0.6), key === 'pawHN' ? 0.9 : 0.78, key === 'pawHN' ? 1 : 0.85);
+  }
+  function drawSleepBehind(h, pose, m) {
+    const feet = h.slot >= 0 && SLOTS[h.slot] ? SLOTS[h.slot].feet : [];
+    if (feet.includes('F')) sleepFoot(h, pose, m, 'pawHF');
+    if (feet.includes('N')) sleepFoot(h, pose, m, 'pawHN');
+    sleepEar(h, pose, m, 'earF', false); sleepEar(h, pose, m, 'earN', false);
+  }
+  function drawSleepFront(h, pose, m) {
+    sleepEar(h, pose, m, 'earF', true); sleepEar(h, pose, m, 'earN', true);
+    const a = m.anchors.nose;
+    const pairSide = pose === 'sleepSide' && h.slot >= 0 && SLOTS[h.slot] && SLOTS[h.slot].pair >= 0;
+    if (a && (a.vis || pairSide)) {
+      const [x, y] = warpPt(h, pose, m, a.x, a.y);
+      const wph = h.nosePh * 2 + Math.sin(h.breathPh) * 0.4;
+      HamDraw.drawWhiskers(ctx, x - 4, y - 4, -1, 50, wph, 0.35, 4);
+      HamDraw.drawWhiskers(ctx, x + 4, y - 4, 1, 46, wph + 1, 0.3, 4);
+      HamDraw.drawNose(ctx, x, y + h.noseTw * 0.6, 6.5, a.side || 0, h.noseTw);
+    }
+  }
   function lidColor(m) { const c = m.lid || [120, 110, 100]; return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
 
   function drawHamPose(h, pose, alpha, withDetails) {
@@ -195,8 +284,10 @@
         drawPaw('front', A.pawFN.x, A.pawFN.y - 4, 0, 0.9);
       }
     }
+    if (withDetails && asleep) drawSleepBehind(h, pose, m);
     drawBody(h, pose, m, img, alpha);
     if (!withDetails) return;
+    if (asleep) drawSleepFront(h, pose, m);
     if (pose === 'front') {
       // ears sit on top of the head, in front of the back
       const eN = A.eyeN, eF = A.eyeF, mx = (eN.x + eF.x) / 2;
@@ -272,7 +363,7 @@
     const fx = (m.bbox[0] + m.bbox[2]) / 2;
     const fy = footY(h);
     // ground shadow (not for dango members: the nest gets one big shadow)
-    if (h.slot < 0 || !(h.state === 'sleep' || h.state === 'settle' || h.state === 'poke' || h.state === 'wake')) {
+    if (!inDango(h)) {
       const gy = groundY(h.d); const hgt = Math.max(0, gy - fy);
       const sa = (h.held ? 0.22 : 0.28) * clamp(1 - hgt / 500, 0.35, 1) * h.alpha;
       const g = ctx.createRadialGradient(h.x, gy, 0, h.x, gy, 95 * s * 2);
@@ -286,6 +377,9 @@
     const sq = h.sq;
     ctx.scale(s * (h.dir > 0 ? -1 : 1) * (1 + sq * 0.6) * h.sx, s * (1 - sq) * h.sy);
     ctx.translate(-fx, -m.footY);
+    // contact layer under the body: crease shadow and pressed fur on the ones below
+    const deco = !DBG.noDeco && h.deco && h.deco.under && h.decoK > 0.01 && h.pose === h.deco.pose && h.poseK >= 1 ? h.deco : null;
+    if (deco) { ctx.globalAlpha = h.decoK * h.alpha; ctx.drawImage(deco.under, deco.x0, deco.y0, deco.w, deco.h); ctx.globalAlpha = 1; }
     if (h.poseK < 1 && h.prevPose) {
       const pm = SPR(h, h.prevPose);
       ctx.save(); ctx.translate(fx - (pm.bbox[0] + pm.bbox[2]) / 2, m.footY - pm.footY);
@@ -293,15 +387,19 @@
       ctx.restore();
       drawHamPose(h, h.pose, Math.min(1, h.poseK * 2) * h.alpha, h.poseK > 0.5);
     } else drawHamPose(h, h.pose, h.alpha, true);
+    // contact layer over the body: shade where it touches and fur tufts lying over the neighbour
+    if (deco) { ctx.globalAlpha = h.decoK * h.alpha; ctx.drawImage(deco.over, deco.x0, deco.y0, deco.w, deco.h); ctx.globalAlpha = 1; }
     ctx.restore();
   }
 
   // ---------------------------------------------------------------- hamster behaviour
-  function inDango(h) { return h.slot >= 0 && (h.state === 'sleep' || h.state === 'settle' || h.state === 'poke' || h.state === 'wake'); }
+  function inDango(h) { return h.slot >= 0 && (h.state === 'sleep' || h.state === 'settle' || h.state === 'poke' || h.state === 'wake' || h.state === 'roll'); }
+  // breath of slot i: the same slow breath, delayed a little across the pile so it rolls through like a wave
+  const slotBreath = i => W.dangoAmp * Math.sin(W.dangoPh - SLOTS[i].wave);
   function slotPos(i) {
-    const s = SLOTS[i];
-    const B = W.dangoAmp * Math.sin(W.dangoPh);
-    return { x: DANGO.x + s.dx * (1 + B * 0.35), d: DANGO.d + s.dd, lift: slotLift[i] * (1 + B * 1.25) };
+    const s = SLOTS[i], q = slotDyn[i];
+    const B = slotBreath(i);
+    return { x: DANGO.x + (s.dx + q.dx) * (1 + B * 0.3), d: DANGO.d + s.dd, lift: (slotLift[i] + q.lift) * (1 + B * 1.2) + (s.row ? B * 14 : 0) };
   }
   function freeSlot(pref) {
     if (pref != null && pref >= 0 && !slotOwner[pref]) return pref;
@@ -362,7 +460,7 @@
     h.st += dt;
     h.poseK = Math.min(1, h.poseK + dt / 0.22);
     // breathing
-    const asleep = h.state === 'sleep' || h.state === 'settle' || h.state === 'poke';
+    const asleep = h.state === 'sleep' || h.state === 'settle' || h.state === 'poke' || h.state === 'roll';
     const rate = asleep ? 1.0 : h.breathRate;
     h.breathPh += dt * rate * TAU;
     h.breathAmp = asleep ? 0.022 : (h.moving ? 0.012 : 0.02);
@@ -374,16 +472,22 @@
     }
     // nose twitching in bursts
     h.noseT -= dt;
-    if (h.noseT < 0) { h.noseT = asleep ? rand(3, 8) : rand(0.4, 2.2); h.noseBurst = asleep ? 0.4 : rand(0.3, 1.2); }
+    if (h.noseT < 0) {
+      h.noseT = asleep ? rand(3, 8) : rand(0.4, 2.2); h.noseBurst = asleep ? 0.4 : rand(0.3, 1.2);
+      // nose to nose: the partner's nose answers a moment later
+      if (asleep && h.slot >= 0 && SLOTS[h.slot].pair >= 0) { const o = slotOwner[SLOTS[h.slot].pair]; if (o && SLEEPING[o.state] && o.noseT > 0.5) o.noseT = rand(0.25, 0.45); }
+    }
     if (h.noseBurst > 0) { h.noseBurst -= dt; h.nosePh += dt * 26; h.noseTw = Math.sin(h.nosePh) * 0.8; } else h.noseTw *= 0.8;
     // ear flick
     h.earT -= dt;
     if (h.earT < 0) { h.earT = rand(2, 7); h.earFlickV += rand(-6, 6); }
+    if (h.earDouble > 0) { h.earDouble -= dt; if (h.earDouble <= 0) h.earFlickV += 6; }
     h.earFlickV += (-h.earFlick * 120 - h.earFlickV * 9) * dt; h.earFlick += h.earFlickV * dt;
+    h.pawTwV += (-h.pawTw * 90 - h.pawTwV * 8) * dt; h.pawTw += h.pawTwV * dt;
     // squish spring
     h.sqV += (-h.sq * 160 - h.sqV * 11) * dt; h.sq += h.sqV * dt;
     // tilt spring toward 0 unless held/climbing
-    if (!h.held && h.state !== 'climb' && h.state !== 'climbDown' && h.state !== 'settle') { const r0 = inDango(h) ? SLOTS[h.slot].rot : 0; h.rotV += (-(h.rot - r0) * 60 - h.rotV * 10) * dt; h.rot += h.rotV * dt; }
+    if (!h.held && h.state !== 'climb' && h.state !== 'climbDown' && h.state !== 'settle') { const r0 = inDango(h) ? SLOTS[h.slot].rot + slotDyn[h.slot].rot : 0; h.rotV += (-(h.rot - r0) * 60 - h.rotV * 10) * dt; h.rot += h.rotV * dt; }
     h.headDy *= Math.pow(0.02, dt);
     if (h.state !== 'held' && h.liftK) h.liftK = Math.max(0, h.liftK - dt * 4);
 
@@ -457,27 +561,48 @@
         h.lift = lerp(c.l0, sp.lift, k) + Math.sin(Math.PI * k) * (30 + sp.lift * 0.25);
         h.rot = Math.sin(Math.PI * k) * -0.25 * h.dir * -1 * (sp.lift > 10 ? 1 : 0.3);
         h.walkPh += dt * 16; h.moving = true;
-        if (c.t >= 1) { h.rot = 0; h.moving = false; setState(h, 'settle', 1.3); Snd.pof(pan(h.x)); for (const si of SLOTS[h.slot].sup) if (slotOwner[si]) slotOwner[si].sqV += 2.2; h.sqV += 3; }
+        if (c.t >= 1) { h.rot = 0; h.moving = false; setState(h, 'settle', 1.3); h.spose = SLOTS[h.slot].pose; h.sdir = SLOTS[h.slot].dir; Snd.pof(pan(h.x)); for (const si of SLOTS[h.slot].sup) if (slotOwner[si]) slotOwner[si].sqV += 2.2; h.sqV += 3; }
         break;
       }
       case 'settle': {
         const sp = slotPos(h.slot); h.x = sp.x; h.d = sp.d; h.lift = sp.lift;
-        if (h.st > 0.15 && h.st < 0.5) h.dir = SLOTS[h.slot].dir * (Math.sin(h.st * 30) > 0 ? 1 : -1);
-        if (h.st > 0.45) { setPose(h, SLOTS[h.slot].pose); h.dir = SLOTS[h.slot].dir; h.eye = 0; }
-        h.rot = Math.sin(h.st * 14) * 0.05 * (1 - h.st / h.dur) + SLOTS[h.slot].rot * sstep(0.3, 1.2, h.st);
+        if (h.st > 0.15 && h.st < 0.5) h.dir = h.sdir * (Math.sin(h.st * 30) > 0 ? 1 : -1);
+        if (h.st > 0.45) { setPose(h, h.spose); h.dir = h.sdir; h.eye = 0; }
+        h.rot = Math.sin(h.st * 14) * 0.05 * (1 - h.st / h.dur) + (SLOTS[h.slot].rot + slotDyn[h.slot].rot) * sstep(0.3, 1.2, h.st);
         if (h.st > h.dur) { setState(h, 'sleep', 99); h.sleepy = false; }
         break;
       }
       case 'sleep': case 'poke': {
         const sp = slotPos(h.slot); h.x = sp.x; h.d = sp.d; h.lift = sp.lift;
-        h.sy = 1 + W.dangoAmp * Math.sin(W.dangoPh) * 0.6;
+        // breathing (wave through the pile) on top of being squashed by the ones lying on top
+        const B = slotBreath(h.slot);
+        h.sy = h.wsy * (1 + B * 0.6); h.sx = h.wsx * (1 + B * 0.18);
         h.twitchT -= dt;
         if (h.twitchT < 0) {
-          h.twitchT = rand(4, 12); const r = Math.random();
-          if (r < 0.35) h.sqV += 1.2; else if (r < 0.6) h.rotV += rand(-0.8, 0.8); else if (r < 0.75) { h.peekT = 1.2; } else h.earFlickV += 4;
+          h.twitchT = rand(5, 13); const r = Math.random();
+          if (r < 0.3) h.sqV += 1.2; else if (r < 0.5) h.rotV += rand(-0.8, 0.8); else if (r < 0.65) { h.peekT = 1.2; } else if (r < 0.85) h.pawTwV += rand(5, 8) * (Math.random() < 0.5 ? -1 : 1); else h.earFlickV += 4;
         }
         if (h.peekT > 0) { h.peekT -= dt; h.peek = Math.sin(clamp(1 - h.peekT / 1.2, 0, 1) * Math.PI) * (h.state === 'poke' ? 1 : 0.5); } else h.peek = 0;
         if (h.state === 'poke' && h.st > 1.6) setState(h, 'sleep', 99);
+        break;
+      }
+      case 'roll': {
+        // turning over in the pile: tense, lift and turn, then flop down in a new position
+        const sp = slotPos(h.slot); const T = h.dur;
+        const k = clamp(h.st / T, 0, 1);
+        h.x = sp.x; h.d = sp.d; h.lift = sp.lift + Math.sin(sstep(0.05, 0.75, k) * Math.PI) * 13;
+        const B = slotBreath(h.slot);
+        const tense = Math.sin(sstep(0, 0.4, k) * Math.PI);
+        h.sy = h.wsy * (1 + B * 0.6) * (1 - 0.05 * tense); h.sx = h.wsx * (1 + B * 0.18) * (1 + 0.06 * tense);
+        if (!h.rollDone && k > 0.38) {
+          h.rollDone = true;
+          setPose(h, h.spose); h.dir = h.sdir; h.eye = 0;
+          h.rotV += h.rollSpin * 2.2; h.sqV += 2.5; h.earFlickV += 5; h.pawTwV += 7;
+          Snd.rustle(0.035, pan(h.x)); Snd.pof(pan(h.x));
+          // the neighbours get jostled
+          for (const o of hams) if (o !== h && SLEEPING[o.state] && o.slot >= 0 && Math.abs(slotPos(o.slot).x - sp.x) < 150 && Math.abs(slotPos(o.slot).lift - sp.lift) < 100) { o.sqV += rand(1, 2); o.rotV += rand(-0.6, 0.6); if (Math.random() < 0.5) o.earFlickV += 4; }
+        }
+        if (h.st > T) { setState(h, 'sleep', 99); h.rollDone = false; }
         break;
       }
       case 'wake': {
@@ -543,17 +668,43 @@
     setState(h, 'idle', rand(0.6, 2.5));
   }
 
-  // ---------------------------------------------------------------- dango lifts
+  // ---------------------------------------------------------------- dango: lifts, weight, breath, small events
+  const HAM_H = 105; // height of one curled hamster in the pile (design px)
   function updateDango(dt) {
-    const present = SLOTS.map((s, i) => { const o = slotOwner[i]; return !!(o && (o.state === 'sleep' || o.state === 'settle' || o.state === 'poke' || o.state === 'wake')); });
-    for (let i = 0; i < SLOTS.length; i++) {
-      const s = SLOTS[i];
+    const present = SLOTS.map((s, i) => { const o = slotOwner[i]; return !!(o && o.slot === i && (o.state === 'sleep' || o.state === 'settle' || o.state === 'poke' || o.state === 'wake' || o.state === 'roll')); });
+    // each one rests on the ones actually under it: their size and how high they lie
+    const delta = SLOTS.map(() => 0);
+    const kk = 1 - Math.pow(0.08, dt);
+    for (let row = 0; row < 4; row++) for (let i = 0; i < SLOTS.length; i++) {
+      const s = SLOTS[i]; if (s.row !== row) continue;
       let target = s.lift;
       if (s.sup.length) {
-        const n = s.sup.filter(k => present[k]).length;
-        if (n === 0) target = s.row > 1 ? s.lift * 0.45 : 0; else if (n < s.sup.length) target = s.lift * 0.72;
+        const sp = s.sup.filter(k => present[k]);
+        if (sp.length === 0) target = s.row > 1 ? s.lift * 0.45 : 12;
+        else {
+          let dsum = 0; for (const k of sp) dsum += delta[k] + HAM_H * (slotOwner[k].size - 1) * slotOwner[k].wsyT + slotDyn[k].tlift;
+          target = s.lift + dsum / sp.length;
+          if (sp.length < s.sup.length) target *= 0.72;
+        }
       }
+      delta[i] = target - s.lift;
+      slotLiftT[i] = Math.round(target);
       slotLift[i] += (target - slotLift[i]) * (1 - Math.pow(0.004, dt));
+      const q = slotDyn[i];
+      if (!present[i]) { q.tdx = 0; q.tlift = 0; q.trot = 0; }
+      q.dx += (q.tdx - q.dx) * kk; q.lift += (q.tlift - q.lift) * kk; q.rot += (q.trot - q.rot) * kk;
+    }
+    // the ones underneath are squashed a little by the weight on top of them
+    for (const h of hams) {
+      let ty = 1, tx = 1;
+      if (h.slot >= 0 && present[h.slot] && slotOwner[h.slot] === h) {
+        let load = 0;
+        for (const j of SLOTS[h.slot].above) if (present[j]) { load += 1; for (const k of SLOTS[j].above) if (present[k]) load += 0.35; }
+        ty = 1 - 0.024 * load; tx = 1 + 0.018 * load;
+      }
+      h.wsyT = Math.round(ty * 1000) / 1000; h.wsxT = Math.round(tx * 1000) / 1000;
+      const kw = 1 - Math.pow(0.05, dt);
+      h.wsy += (h.wsyT - h.wsy) * kw; h.wsx += (h.wsxT - h.wsx) * kw;
     }
     // group breathing: slow and deep; a big sigh at the moment of the change
     const nSleep = present.filter(Boolean).length;
@@ -574,7 +725,194 @@
       const br = nSleep > 0 ? (0.004 + 0.0028 * nSleep) * (0.55 + 0.45 * Math.max(0, Math.cos(W.dangoPh))) : 0;
       Snd.setBreath(W.phase === 'sigh' ? 0 : br, 0.5 + 0.5 * Math.cos(W.dangoPh));
     }
+    // small events while they sleep: an ear twitches now and then, sometimes one turns over
+    const sleepers = hams.filter(h => h.slot >= 0 && slotOwner[h.slot] === h && h.state === 'sleep' && h.st > 2.5);
+    const rollers = sleepers.filter(h => SLOTS[h.slot].pair < 0);
+    if (sleepPhase() && W.phase !== 'sigh') {
+      W.earTwT -= dt;
+      if (W.earTwT < 0) {
+        W.earTwT = rand(2.2, 4.8);
+        if (sleepers.length) { const h = pick(sleepers); h.earFlickV += rand(6, 8) * (Math.random() < 0.75 ? 1 : -1); if (Math.random() < 0.5) h.earDouble = rand(0.2, 0.3); }
+      }
+      W.rollT -= dt;
+      if (W.rollT < 0) { W.rollT = rand(9, 16); if (sleepers.length >= 4 && rollers.length) startRoll(pick(rollers)); }
+    }
+    // nose to nose: keep the pairs' noses almost touching whatever their size
+    W.pairT -= dt;
+    if (W.pairT < 0) {
+      W.pairT = 0.5;
+      for (const [a, b] of PAIRS) {
+        const ha = slotOwner[a], hb = slotOwner[b];
+        if (!ha || !hb || ha.state !== 'sleep' || hb.state !== 'sleep' || ha.slot !== a || hb.slot !== b) continue;
+        const na = noseRest(ha), nb = noseRest(hb); if (!na || !nb) continue;
+        const err = (nb[0] - na[0]) - 6, ey = nb[1] - na[1];
+        if (Math.abs(err) > 2.5) { slotDyn[a].tdx = clamp(Math.round(slotDyn[a].tdx + err * 0.5), -34, 34); slotDyn[b].tdx = clamp(Math.round(slotDyn[b].tdx - err * 0.5), -34, 34); }
+        if (Math.abs(ey) > 2.5) { slotDyn[a].tlift = clamp(Math.round(slotDyn[a].tlift - ey * 0.5), -16, 16); slotDyn[b].tlift = clamp(Math.round(slotDyn[b].tlift + ey * 0.5), -16, 16); }
+      }
+    }
+    updateDecos(dt);
     return nSleep;
+  }
+  function startRoll(h) {
+    const i = h.slot, s = SLOTS[i];
+    const opts = s.pair >= 0 ? ['sleepSide', 'sleepFront'] : ['sleepSide', 'sleepBack', 'sleepFront'];
+    const choices = opts.filter(p => p !== h.spose);
+    h.spose = pick(choices.length ? choices : opts);
+    if (s.pair < 0 && Math.random() < 0.5) h.sdir = -h.sdir;
+    h.rollSpin = Math.random() < 0.5 ? -1 : 1;
+    const q = slotDyn[i];
+    q.tdx = clamp(Math.round(q.tdx + rand(-12, 12)), -18, 18); q.trot = Math.round(rand(-0.14, 0.14) * 100) / 100; q.tlift = Math.round(rand(-6, 3));
+    const near = new Set([...s.sup, ...s.above]);
+    for (let j = 0; j < SLOTS.length; j++) if (j !== i && SLOTS[j].row === s.row && Math.abs(SLOTS[j].dx - s.dx) < 140) near.add(j);
+    for (const j of near) { const qj = slotDyn[j]; qj.tdx = clamp(Math.round(qj.tdx + rand(-5, 5)), -18, 18); qj.trot = Math.round(clamp(qj.trot + rand(-0.05, 0.05), -0.16, 0.16) * 100) / 100; }
+    h.rollDone = false;
+    setState(h, 'roll', 1.5);
+  }
+
+  // ---------------------------------------------------------------- where the hamsters touch: crushed fur, crease shadow
+  // 2D affine matrices [a b c d e f]: X = a x + c y + e, Y = b x + d y + f
+  const mInv = M => { const [a, b, c, d, e, f] = M; const det = a * d - b * c; return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det]; };
+  const mMul = (M, N) => [M[0] * N[0] + M[2] * N[1], M[1] * N[0] + M[3] * N[1], M[0] * N[2] + M[2] * N[3], M[1] * N[2] + M[3] * N[3], M[0] * N[4] + M[2] * N[5] + M[4], M[1] * N[4] + M[3] * N[5] + M[5]];
+  // sprite px -> design px for a hamster lying still in its slot (no breathing)
+  function restMatrix(h) {
+    const i = h.slot, s = SLOTS[i], q = slotDyn[i], m = SPR(h, h.spose);
+    const d = DANGO.d + s.dd, x = DANGO.x + s.dx + q.tdx, fy = groundY(d) - (slotLiftT[i] + q.tlift);
+    const rot = s.rot + q.trot, sc = dScale(d) * HB * h.size * 1.06, flip = h.sdir > 0 ? -1 : 1;
+    const fx = (m.bbox[0] + m.bbox[2]) / 2, c = Math.cos(rot), sn = Math.sin(rot);
+    const ax = sc * flip * h.wsxT, ay = sc * h.wsyT;
+    const a = c * ax, b = sn * ax, cc = -sn * ay, dd = c * ay;
+    return [a, b, cc, dd, x - a * fx - cc * m.footY, fy - b * fx - dd * m.footY];
+  }
+  function noseRest(h) {
+    const m = SPR(h, h.spose), a = m && m.anchors.nose; if (!a || !(a.vis || h.spose === 'sleepSide')) return null;
+    const M = restMatrix(h); return [M[0] * a.x + M[2] * a.y + M[4], M[1] * a.x + M[3] * a.y + M[5]];
+  }
+  function polyIn(h, M) {
+    const P = SPR(h, h.spose).poly, n = P.length / 5;
+    const xs = new Float32Array(n), ys = new Float32Array(n), cs = [];
+    for (let i = 0; i < n; i++) { const x = P[i * 5], y = P[i * 5 + 1]; xs[i] = M[0] * x + M[2] * y + M[4]; ys[i] = M[1] * x + M[3] * y + M[5]; cs.push([P[i * 5 + 2], P[i * 5 + 3], P[i * 5 + 4]]); }
+    return { xs, ys, cs, n };
+  }
+  function inPoly(P, x, y) {
+    let c = false;
+    for (let i = 0, j = P.n - 1; i < P.n; j = i++) if (((P.ys[i] > y) !== (P.ys[j] > y)) && (x < (P.xs[j] - P.xs[i]) * (y - P.ys[i]) / (P.ys[j] - P.ys[i]) + P.xs[i])) c = !c;
+    return c;
+  }
+  function nearestCol(P, x, y) { let bi = 0, bd = 1e9; for (let i = 0; i < P.n; i++) { const d = (P.xs[i] - x) ** 2 + (P.ys[i] - y) ** 2; if (d < bd) { bd = d; bi = i; } } return P.cs[bi]; }
+  function fillPoly(x, P) { x.beginPath(); x.moveTo(P.xs[0], P.ys[0]); for (let i = 1; i < P.n; i++) x.lineTo(P.xs[i], P.ys[i]); x.closePath(); x.fill(); }
+  function colStr(c, k, add, a) { return 'rgba(' + (clamp(c[0] * k + add, 0, 255) | 0) + ',' + (clamp(c[1] * k + add, 0, 255) | 0) + ',' + (clamp(c[2] * k + add, 0, 255) | 0) + ',' + a.toFixed(3) + ')'; }
+  const DECO_PAD = 40, DECO_RES = 0.75;
+  function dangoMembers() { return hams.filter(h => h.slot >= 0 && slotOwner[h.slot] === h && SLEEPING[h.state]); }
+  function slotKey(h) { return h.id + h.spose + h.sdir + ':' + restMatrix(h).map((v, k) => k < 4 ? Math.round(v * 400) : Math.round(v * 2)).join(','); }
+  function updateDecos(dt) {
+    const mem = dangoMembers(), keys = new Map();
+    for (const h of mem) keys.set(h, slotKey(h));
+    let cand = null;
+    for (const h of hams) {
+      if (!keys.has(h)) { h.decoK = Math.max(0, h.decoK - dt * 6); h.decoSig = ''; continue; }
+      const sx = SLOTS[h.slot];
+      let sig = keys.get(h);
+      for (const o of mem) if (o !== h && Math.abs(SLOTS[o.slot].dx - sx.dx) < 280 && Math.abs(SLOTS[o.slot].lift - sx.lift) < 170) sig += '|' + keys.get(o);
+      if (sig !== h.decoSig) { h.decoSig = sig; h.decoStable = 0; } else h.decoStable += dt;
+      if (h.deco && h.deco.sig === sig) h.decoK = Math.min(1, h.decoK + dt * 1.4);
+      else {
+        h.decoK = Math.max(0, h.decoK - dt * 4);
+        if (h.decoK <= 0 && h.decoStable > 0.7 && h.state !== 'roll' && (!cand || h.decoStable > cand.decoStable)) cand = h;
+      }
+    }
+    if (cand) buildDeco(cand, mem);
+  }
+  function buildDeco(A, mem) {
+    const t0 = performance.now();
+    buildDeco2(A, mem);
+    prof.deco = Math.max(prof.deco || 0, performance.now() - t0); prof.decoN = (prof.decoN || 0) + 1;
+  }
+  function buildDeco2(A, mem) {
+    const m = SPR(A, A.spose);
+    const deco = { sig: A.decoSig, pose: A.spose, under: null, over: null, x0: -DECO_PAD, y0: -DECO_PAD, w: m.w + DECO_PAD * 2, h: m.h + DECO_PAD * 2 };
+    A.deco = deco;
+    if (!m.poly) return;
+    const MAi = mInv(restMatrix(A)), zA = dangoZ(A.slot);
+    const own = polyIn(A, [1, 0, 0, 1, 0, 0]);
+    const others = mem.filter(o => o !== A).map(o => ({ h: o, z: dangoZ(o.slot), P: polyIn(o, mMul(MAi, restMatrix(o))) }));
+    const behind = others.filter(o => o.z < zA);
+    const N = own.n;
+    let cx = 0, cy = 0; for (let i = 0; i < N; i++) { cx += own.xs[i]; cy += own.ys[i]; } cx /= N; cy /= N;
+    const nx = new Float32Array(N), ny = new Float32Array(N), tx = new Float32Array(N), ty = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const i0 = (i - 1 + N) % N, i1 = (i + 1) % N;
+      let ux = own.xs[i1] - own.xs[i0], uy = own.ys[i1] - own.ys[i0]; const l = Math.hypot(ux, uy) || 1; ux /= l; uy /= l;
+      let ax = uy, ay = -ux; if (ax * (own.xs[i] - cx) + ay * (own.ys[i] - cy) < 0) { ax = -ax; ay = -ay; }
+      nx[i] = ax; ny[i] = ay; tx[i] = ux; ty[i] = uy;
+    }
+    // edge points of A that lie over a hamster behind it
+    const hit = new Array(N).fill(null);
+    for (let i = 0; i < N; i++) {
+      const qx = own.xs[i] + nx[i] * 6, qy = own.ys[i] + ny[i] * 6;
+      let best = null; for (const o of behind) if ((!best || o.z > best.z) && inPoly(o.P, qx, qy)) best = o;
+      hit[i] = best;
+    }
+    // drop single stray points
+    for (let i = 0; i < N; i++) if (hit[i] && !hit[(i + 1) % N] && !hit[(i - 1 + N) % N]) hit[i] = null;
+    if (!hit.some(Boolean)) return;
+    const mk = () => { const c = document.createElement('canvas'); c.width = Math.ceil(deco.w * DECO_RES); c.height = Math.ceil(deco.h * DECO_RES); const x = c.getContext('2d'); x.setTransform(DECO_RES, 0, 0, DECO_RES, DECO_PAD * DECO_RES, DECO_PAD * DECO_RES); x.lineCap = 'round'; x.lineJoin = 'round'; return [c, x]; };
+    const blit = (dst, src) => { dst.save(); dst.setTransform(1, 0, 0, 1, 0, 0); dst.drawImage(src, 0, 0); dst.restore(); };
+    const runsOf = (pred) => { const runs = []; let cur = null; let start = 0; while (start < N && pred(start)) start++; for (let k = 1; k <= N; k++) { const i = (start + k) % N; if (pred(i)) { if (!cur) { cur = []; runs.push(cur); } cur.push(i); } else cur = null; } return runs; };
+    const strokeRun = (x, run, off) => { x.beginPath(); run.forEach((i, k) => { const px = own.xs[i] + nx[i] * off, py = own.ys[i] + ny[i] * off; k ? x.lineTo(px, py) : x.moveTo(px, py); }); x.stroke(); };
+    const [under, ux] = mk(), [over, ox] = mk();
+    const groups = new Map();
+    for (let i = 0; i < N; i++) if (hit[i]) { if (!groups.has(hit[i])) groups.set(hit[i], []); groups.get(hit[i]).push(i); }
+    for (const [o, idx] of groups) {
+      const [tc, t] = mk();
+      // B's fur pressed flat and combed along the contact: smoother, a little glossy
+      for (const i of idx) {
+        const col = nearestCol(o.P, own.xs[i], own.ys[i]);
+        const sg = (i % 2 ? 1 : -1);
+        for (let k = 0; k < 6; k++) {
+          const off = rand(1.5, 17), al = rand(-4, 4), L = rand(8, 16) * (1 - off / 26);
+          const x0 = own.xs[i] + nx[i] * off + tx[i] * al, y0 = own.ys[i] + ny[i] * off + ty[i] * al;
+          const dx = tx[i] * sg + nx[i] * 0.25, dy = ty[i] * sg + ny[i] * 0.25;
+          t.lineWidth = rand(1.0, 1.7);
+          t.strokeStyle = k < 4 ? colStr(col, rand(1.08, 1.2), 12, 0.5) : colStr(col, 0.72, 0, 0.45);
+          t.beginPath(); t.moveTo(x0, y0); t.quadraticCurveTo(x0 + dx * L * 0.5 - nx[i] * 1.2, y0 + dy * L * 0.5 - ny[i] * 1.2, x0 + dx * L, y0 + dy * L); t.stroke();
+        }
+      }
+      // the crease: soft shadow where A presses into B
+      for (const run of runsOf(i => hit[i] === o)) {
+        for (const [w, a] of [[30, 0.07], [18, 0.12], [9, 0.2], [4, 0.32], [1.8, 0.45]]) { t.strokeStyle = 'rgba(36,24,16,' + a + ')'; t.lineWidth = w; strokeRun(t, run, 1); }
+      }
+      // only on B, and not on anything lying between B and A
+      t.save(); t.globalCompositeOperation = 'destination-in'; t.fillStyle = '#000'; fillPoly(t, o.P); t.restore();
+      t.save(); t.globalCompositeOperation = 'destination-out'; t.fillStyle = '#000'; for (const c of others) if (c.z > o.z && c.z < zA) fillPoly(t, c.P); t.restore();
+      blit(ux, tc);
+    }
+    // A's own edge is shaded where it lies against the others
+    {
+      const [tc, t] = mk();
+      for (const run of runsOf(i => !!hit[i])) for (const [w, a, inset] of [[30, 0.09, 12], [16, 0.13, 7], [7, 0.17, 3]]) { t.strokeStyle = 'rgba(36,24,16,' + a + ')'; t.lineWidth = w; strokeRun(t, run, -inset); }
+      t.save(); t.globalCompositeOperation = 'destination-in'; t.fillStyle = '#000'; fillPoly(t, own); t.restore();
+      blit(ox, tc);
+    }
+    // tufts of A's fur spilling over onto B and lying flat on it (clumped, thinning out at the ends)
+    const runPos = new Float32Array(N).fill(0);
+    for (const run of runsOf(i => !!hit[i])) run.forEach((i, k) => { runPos[i] = Math.min(1, Math.min(k + 1, run.length - k) / 4); });
+    for (let i = 0; i < N; i++) {
+      if (!hit[i]) continue;
+      const col = own.cs[i];
+      const clumpN = Math.round((4 + 9 * (0.5 + 0.5 * Math.sin(i * 1.7 + A.id * 2.3) * Math.sin(i * 0.53 + A.id))) * runPos[i]);
+      for (let k = 0; k < clumpN; k++) {
+        const sg = Math.random() < 0.5 ? -1 : 1, st = rand(1, 9), al = rand(-3.5, 3.5), L = rand(10, 21);
+        const x0 = own.xs[i] - nx[i] * st + tx[i] * al, y0 = own.ys[i] - ny[i] * st + ty[i] * al;
+        let dx = nx[i] * rand(0.5, 0.95) + tx[i] * sg * rand(0.25, 0.85), dy = ny[i] * rand(0.5, 0.95) + ty[i] * sg * rand(0.25, 0.85);
+        const l = Math.hypot(dx, dy); dx /= l; dy /= l;
+        const x1 = x0 + dx * L, y1 = y0 + dy * L, mx = x0 + dx * L * 0.5 + tx[i] * sg * 1.5, my = y0 + dy * L * 0.5 + ty[i] * sg * 1.5;
+        ox.lineWidth = rand(1.2, 1.9);
+        ox.strokeStyle = colStr(col, 0.8, 0, 0.9); ox.beginPath(); ox.moveTo(x0, y0); ox.quadraticCurveTo((x0 + mx) / 2, (y0 + my) / 2, mx, my); ox.stroke();
+        ox.lineWidth *= 0.85;
+        ox.strokeStyle = colStr(col, rand(1.0, 1.1), 6, 0.85); ox.beginPath(); ox.moveTo(mx, my); ox.quadraticCurveTo((mx + x1) / 2 + tx[i] * sg, (my + y1) / 2 + ty[i] * sg, x1, y1); ox.stroke();
+      }
+    }
+    deco.under = under; deco.over = over;
   }
 
   // ---------------------------------------------------------------- day cycle
@@ -939,6 +1277,14 @@
     ctx.drawImage(IMG.bottle, BOTTLE.x, BOTTLE.y, BOTTLE.w, BOTTLE.h);
     for (const p of parts) if (p.type === 'bubble') { ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.stroke(); }
     // nest shadow + back of the nest
+    // sun patch with the window cross on the bedding (under everything standing on it)
+    const sb = sunBeamK();
+    if (sb > 0.01) {
+      ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.translate(640, 700); ctx.transform(1, 0, -0.6, 0.36, 0, 0);
+      ctx.fillStyle = 'rgba(255,236,196,' + 0.2 * sb + ')';
+      ctx.fillRect(0, 0, 200, 180); ctx.fillRect(214, 0, 200, 180); ctx.fillRect(0, 194, 200, 180); ctx.fillRect(214, 194, 200, 180);
+      ctx.restore();
+    }
     const ny = groundY(DANGO.d);
     const g = ctx.createRadialGradient(DANGO.x, ny + 10, 0, DANGO.x, ny + 10, 330);
     g.addColorStop(0, 'rgba(90,70,50,0.22)'); g.addColorStop(1, 'rgba(90,70,50,0)');
@@ -986,17 +1332,14 @@
     if (b > 0.01) {
       ctx.globalCompositeOperation = 'screen';
       const vx = -560, vy = 640;
-      ctx.save();
-      ctx.beginPath(); ctx.moveTo(WIN.x0 + 20, WIN.y0 + 30); ctx.lineTo(WIN.x1 - 10, WIN.y0 + 30); ctx.lineTo(WIN.x1 - 10 + vx, WIN.y1 + vy * 0.55); ctx.lineTo(WIN.x0 + 20 + vx, WIN.y1 + vy * 0.62); ctx.closePath();
-      const g = ctx.createLinearGradient(WIN.x1, WIN.y0, WIN.x0 + vx, WIN.y1 + vy * 0.6);
-      g.addColorStop(0, 'rgba(255,240,205,' + 0.22 * b + ')'); g.addColorStop(1, 'rgba(255,236,200,' + 0.05 * b + ')');
-      ctx.fillStyle = g; ctx.fill();
-      ctx.restore();
-      // sun patch with the window cross on the floor
-      ctx.save(); ctx.translate(640, 700); ctx.transform(1, 0, -0.6, 0.36, 0, 0);
-      ctx.fillStyle = 'rgba(255,236,196,' + 0.22 * b + ')';
-      ctx.fillRect(0, 0, 200, 180); ctx.fillRect(214, 0, 200, 180); ctx.fillRect(0, 194, 200, 180); ctx.fillRect(214, 194, 200, 180);
-      ctx.restore();
+      // the shaft of light: several nested layers so its edges are soft, not a hard line across the hamsters
+      for (let k = 0; k < 4; k++) {
+        const ins = k * 16;
+        ctx.beginPath(); ctx.moveTo(WIN.x0 + 20 + ins, WIN.y0 + 30); ctx.lineTo(WIN.x1 - 10 - ins, WIN.y0 + 30); ctx.lineTo(WIN.x1 - 10 + vx - ins * 1.6, WIN.y1 + vy * 0.55); ctx.lineTo(WIN.x0 + 20 + vx + ins * 1.6, WIN.y1 + vy * 0.62); ctx.closePath();
+        const g = ctx.createLinearGradient(WIN.x1, WIN.y0, WIN.x0 + vx, WIN.y1 + vy * 0.6);
+        g.addColorStop(0, 'rgba(255,240,205,' + 0.065 * b + ')'); g.addColorStop(0.75, 'rgba(255,236,200,' + 0.03 * b + ')'); g.addColorStop(1, 'rgba(255,236,200,0)');
+        ctx.fillStyle = g; ctx.fill();
+      }
       ctx.globalCompositeOperation = 'source-over';
       for (const m of motes) { const a = b * (0.35 + 0.35 * Math.sin(m.ph * 2)); ctx.fillStyle = 'rgba(255,250,230,' + a.toFixed(3) + ')'; ctx.beginPath(); ctx.arc(m.x, m.y, m.r, 0, TAU); ctx.fill(); }
     }
@@ -1054,7 +1397,8 @@
   function grab(h, p) {
     if (h.held) return;
     if (h.slot >= 0 && inDango(h)) { /* leave the pile: slot stays reserved */ h.peek = 0; }
-    if (h.state === 'climb' || h.state === 'settle' || h.state === 'sleep' || h.state === 'poke' || h.state === 'wake') { if (h.slot >= 0 && !sleepPhase()) { slotOwner[h.slot] = null; h.slot = -1; } }
+    if (h.state === 'climb' || h.state === 'settle' || h.state === 'sleep' || h.state === 'poke' || h.state === 'wake' || h.state === 'roll') { if (h.slot >= 0 && !sleepPhase()) { slotOwner[h.slot] = null; h.slot = -1; } }
+    h.rollDone = false; h.wsx = h.wsy = 1;
     if (h.inWheel) h.inWheel = false;
     if (h.target) { h.target.claimed = null; h.target = null; }
     h.held = true; h.seed = null; h.sitMode = null; h.mouth = 0; h.sx = 1; h.sy = 1; h.peek = 0;
@@ -1177,6 +1521,9 @@
     drawLighting(); pr('light');
     ctx.setTransform(DPR * SC, 0, 0, DPR * SC, DPR * OX, DPR * OY);
     drawUI();
+    if (DBG.marks) for (const h of hams) if (h.slot >= 0 && SLEEPING[h.state]) {
+      const n = noseRest(h); ctx.fillStyle = 'rgba(255,0,0,0.8)'; if (n) { ctx.beginPath(); ctx.arc(n[0], n[1], 3, 0, TAU); ctx.fill(); }
+    }
   }
   function drawLoading(ts) {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -1190,8 +1537,16 @@
   }
 
   // debug / test hooks (no visible UI)
-  const perf = { n: 0, acc: 0, fps: 0 }; const prof = {};
-  window.__h05 = { hamClient: (i) => { const h = hams[i]; const m = SPR(h); const s = hamScale(h); const y = footY(h) - (m.footY - m.bbox[1]) * s * 0.45; return [h.x * SC + OX, y * SC + OY]; }, toClient: (x, y) => [x * SC + OX, y * SC + OY], prof, perf, W, hams, fog, slotOwner, setSpeed: (k) => { speedK = k; }, fogAt };
+  const perf = { n: 0, acc: 0, fps: 0 }; const prof = {}; const DBG = { noDeco: false };
+  window.__h05 = { hamClient: (i) => { const h = hams[i]; const m = SPR(h); const s = hamScale(h); const y = footY(h) - (m.footY - m.bbox[1]) * s * 0.45; return [h.x * SC + OX, y * SC + OY]; }, toClient: (x, y) => [x * SC + OX, y * SC + OY], prof, perf, W, hams, fog, slotOwner, slotDyn, SLOTS, setSpeed: (k) => { speedK = k; }, fogAt, DBG, sheet: () => {
+    const c = document.createElement('canvas'); c.width = 1500; c.height = 1300; const x = c.getContext('2d'); x.fillStyle = '#eadfcd'; x.fillRect(0, 0, c.width, c.height);
+    const keep = ctx; ctx = x;
+    hams.forEach((h, i) => ['sleepSide', 'sleepBack', 'sleepFront'].forEach((p, j) => {
+      const fake = Object.assign({}, h, { pose: p, prevPose: null, poseK: 1, slot: -1, earFlick: 0, pawTw: 0, noseTw: 0, peek: 0, alpha: 1, breathAmp: 0, headDy: 0, moving: false });
+      const m = SPR(fake, p); x.save(); x.translate(20 + (i % 5) * 295, 20 + ((i / 5) | 0) * 640 + j * 210); x.scale(0.62, 0.62); drawHamPose(fake, p, 1, true); x.restore();
+    }));
+    ctx = keep; return c.toDataURL('image/png');
+  }, roll: (i) => { const h = slotOwner[i]; if (h && h.state === 'sleep') startRoll(h); } };
   let speedK = +(new URLSearchParams(location.search).get('speed') || 1) || 1;
 
   window.addEventListener('resize', resize);
