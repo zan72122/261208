@@ -3,7 +3,7 @@
 const { chromium } = require('playwright');
 const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
-const OUT = path.join(ROOT, 'shots') + '/';
+const OUT = (process.argv[2] || path.join(ROOT, 'shots')) + '/';  // optional output folder
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });

@@ -126,6 +126,19 @@
     if (!ok()) return; const t = now();
     [1568, 2093, 2637].forEach((f, i) => tone(t + i * 0.06, f, null, 0.25, 0.03, 'sine'));
   };
+  A.sniff = function () { // tiny quick sniffs
+    if (!ok()) return; const t = now();
+    for (let i = 0; i < 3; i++) noise(t + i * 0.12, 0.035, 2600 + Math.random() * 900, 1.4, 0.016, 'bandpass');
+  };
+  A.shake = function () { // fur flutter, then grains pattering down
+    if (!ok()) return; const t = now();
+    for (let i = 0; i < 12; i++) noise(t + i * 0.036, 0.03, 900 + Math.random() * 700, 0.9, 0.05, 'bandpass');
+    for (let i = 0; i < 9; i++) tone(t + 0.15 + Math.random() * 0.6, 1800 + Math.random() * 2200, null, 0.02, 0.018, 'triangle');
+  };
+  A.rub = function () { // belly fur brushing the floor
+    if (!ok()) return; const t = now();
+    noise(t, 0.11, 650, 0.7, 0.035, 'lowpass');
+  };
   A.cricket = function () {
     if (!ok()) return; const t = now();
     for (let i = 0; i < 3; i++) tone(t + i * 0.06, 4300, null, 0.03, 0.008, 'sine');

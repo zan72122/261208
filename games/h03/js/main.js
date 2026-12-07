@@ -121,7 +121,10 @@
     // dig jobs (child's requests and the hamster's own plan)
     if (G.jobs.length && !(H.bed && bed) && !(H.food.length > 8)) {
       const j = G.jobs[0];
-      H.queueUp([A.walk({ node: j.from }), A.dig(j), call(() => { G.jobs = G.jobs.filter(x => x !== j); })]);
+      H.queueUp([A.walk({ node: j.from }), A.dig(j), call(() => {
+        G.jobs = G.jobs.filter(x => x !== j);
+        if (H.dirt > 0.2) H.queue.unshift(A.sit(G.rand(1.2, 1.7), 'look'), A.shake(), A.sit(G.rand(2.5, 4), 'groom'));
+      })]);
       return;
     }
     // the hamster's own agenda
@@ -150,6 +153,7 @@
     }
     // something to do
     const opts = [
+      [H.dirt > 0.25 ? 5 : 0, () => [A.shake(), A.sit(G.rand(3, 5), 'groom')]],
       [3, () => [A.walk({ surf: G.WHEEL.x }), A.wheel(G.rand(5, 9))]],
       [2, () => [A.sit(G.rand(2.5, 4), 'groom')]],
       [2, () => [A.walk({ surf: G.rand(T.x0 + 60, T.x1 - 60) }), A.idle(G.rand(1.5, 3), 'sniff')]],
@@ -383,6 +387,12 @@
       else if (an === 'unload') { tx = P1.cx; ty = P1.cy - 20; tz = 1.6; }
       else if (an === 'walk' && H.food.length) { tx = H.x; ty = H.y - 40; tz = 1.3; }
     } else if (G.openingEnd && G.t - G.openingEnd < 2.2) { tx = P1.cx; ty = P1.cy - 20; tz = 1.45; }
+    else if (G.phase === 'play') {
+      // while nobody is touching, move in close when the hamster digs or shakes the soil off
+      const close = H.digging || an === 'shake' || (an === 'dig' && H.act.sub);
+      if (close) G.closeT = G.t;
+      if (G.t - G.lastInput > 5 && !G.hint && G.closeT && G.t - G.closeT < 2.5) { tx = H.x; ty = H.y - 50; tz = 1.6; }
+    }
     if (G.camLock) { tx = G.camLock.x; ty = G.camLock.y; tz = G.camLock.z; }
     C.tx = tx; C.ty = ty; C.tz = tz;
     const k = 1 - Math.pow(0.12, dt);
@@ -524,8 +534,8 @@
   function frame(ts) {
     const dt = Math.min(0.05, Math.max(0.001, (ts - last) / 1000 || 0.016));
     last = ts;
-    step(dt);
-    render(dt);
+    if (!G.paused) step(dt);
+    render(G.paused ? 0 : dt);
     requestAnimationFrame(frame);
   }
 
@@ -541,7 +551,7 @@
 
   // test / debug hooks (not visible in the game)
   window.H03 = {
-    G, ff(sec, dt) { dt = dt || 1 / 30; const n = Math.round(sec / dt); for (let i = 0; i < n; i++) step(dt); B.rebuild(); },
+    G, ff(sec, dt, until) { dt = dt || 1 / 30; const n = Math.round(sec / dt); for (let i = 0; i < n; i++) { step(dt); if (until && until()) break; } B.rebuild(); },
     tapWorld, newItem, release,
     worldToScreen(x, y) { const k = s0 * G.cam.z; return [(x - G.cam.x) * k + cw / 2, (y - G.cam.y) * k + ch / 2]; },
   };

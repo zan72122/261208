@@ -17,9 +17,31 @@
   function hrand(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
   let stampN = 0;
 
+  // coarse occupancy grid of the dug space (for whiskers touching walls)
+  const GC = 4, GW = Math.ceil((SX1 - SX0) / GC) + 1, GH = Math.ceil((SY1 - SY0) / GC) + 1;
+  const grid = new Uint8Array(GW * GH);
+  function gridFill(x0, y0, x1, y1, inside) {
+    const i0 = Math.max(0, Math.floor((x0 - SX0) / GC)), i1 = Math.min(GW - 1, Math.ceil((x1 - SX0) / GC));
+    const j0 = Math.max(0, Math.floor((y0 - SY0) / GC)), j1 = Math.min(GH - 1, Math.ceil((y1 - SY0) / GC));
+    for (let j = j0; j <= j1; j++) {
+      const y = SY0 + (j + 0.5) * GC;
+      for (let i = i0; i <= i1; i++) if (inside(SX0 + (i + 0.5) * GC, y)) grid[j * GW + i] = 1;
+    }
+  }
+  // true where a whisker tip would touch something: soil, or the glass side walls
+  B.solidAt = function (x, y) {
+    if (x < T.x0 + 3 || x > T.x1 - 3) return true;
+    if (y < G.surfY(x) + 3) return false;
+    if (y > SY1 - 2) return true;
+    const i = ((x - SX0) / GC) | 0, j = ((y - SY0) / GC) | 0;
+    if (i < 0 || j < 0 || i >= GW || j >= GH) return true;
+    return !grid[j * GW + i];
+  };
+
   // ---------------------------------------------------------------- holes
   function toS(x, y) { return [(x - SX0) * SR, (y - SY0) * SR]; }
   function stampCircle(x, y, r) {
+    gridFill(x - r, y - r, x + r, y + r, (gx, gy) => (gx - x) * (gx - x) + (gy - y) * (gy - y) < r * r * 0.96);
     const [px, py] = toS(x, y);
     xH.fillStyle = '#fff';
     xH.beginPath(); xH.arc(px, py, r * SR, 0, 7); xH.fill();
@@ -44,6 +66,11 @@
     xH.save(); xH.setTransform(SR, 0, 0, SR, -SX0 * SR, -SY0 * SR);
     xH.fillStyle = '#fff';
     roomPath(xH, cx, ccy, r.rx, r.ry, k); xH.fill();
+    const rxk = r.rx * k, ryk = r.ry * k;
+    gridFill(cx - rxk, ccy - ryk, cx + rxk, ccy + ryk * 0.78, (gx, gy) => {
+      const u = (gx - cx) / rxk, v = (gy - ccy) / (gy < ccy ? ryk : ryk * 0.78);
+      return u * u + v * v < 0.97;
+    });
     // rough rim
     for (let i = 0; i < 10; i++) {
       const a = Math.PI + hrand(r.id * 31 + i + Math.floor(k * 20) * 17) * Math.PI * 1.05 - 0.05;
@@ -130,6 +157,22 @@
     const n = addNode(x, y, 'junction');
     const e = addEdge(from, n, makeTunnel(from.x, from.y, x, y));
     return { node: n, edge: e };
+  };
+  // the hamster first hollows out the space its own body needs, inside the room-to-be
+  B.carvePocket = function (r, x, y) {
+    const px = x, py = y - 48, ax = 100, ay = 50;
+    xH.save(); xH.setTransform(SR, 0, 0, SR, -SX0 * SR, -SY0 * SR);
+    roomPath(xH, r.cx, r.cy, r.rx, r.ry, 1); xH.clip();
+    xH.fillStyle = '#fff';
+    xH.beginPath(); xH.ellipse(px, py, ax, ay, 0, 0, 7); xH.fill();
+    xH.restore();
+    gridFill(px - ax, py - ay, px + ax, py + ay, (gx, gy) => {
+      const u = (gx - px) / ax, v = (gy - py) / ay;
+      if (u * u + v * v >= 0.96) return false;
+      const U = (gx - r.cx) / r.rx, V = (gy - r.cy) / (gy < r.cy ? r.ry : r.ry * 0.78);
+      return U * U + V * V < 0.97;
+    });
+    G.soilDirty = true;
   };
   B.digRoomTo = function (r, k) {
     r.prog = Math.max(r.prog, Math.min(1, k));

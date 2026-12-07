@@ -22,6 +22,9 @@
     act: null, queue: [], overlay: null,
     energy: 1, thirst: 0.2, bladder: 0, hunger: 0.2,
     inWheel: false, tapCount: 0, earFold: 0,
+    // soil on the fur, sniffing, burrow light, belly rubbing, shaking off
+    dirt: 0, sniff: 0, sniffK: 0, sniffB: 0, sniffNext: 1.5, sniffPh: 0,
+    under: 0, rub: 0, rubV: 0, scoot: 0, scootPh: 0, shake: 0, shakePh: 0, lastDt: 0.016,
   };
 
   // ================================================================ render
@@ -33,18 +36,252 @@
   }
   const headName = (pose, e) => (pose === 'front' ? 'front_head' : 'side_head') + (e === 'open' ? '' : '_' + e);
 
-  function whiskers(c, ox, oy, side, baseA, n, len, alpha) {
+  // ---------------------------------------------------------------- dust
+  // Soil dust on the fur, painted once into 4 layers per body region. The layers
+  // appear one after another as H.dirt grows (belly and paws first, then higher).
+  const SOIL = [[107, 69, 40], [125, 83, 52], [90, 58, 34], [138, 96, 64], [74, 48, 32], [150, 112, 78]];
+  // dry soil dust reads lighter and greyer than the damp soil itself
+  const DUSTC = [[128, 96, 68], [146, 114, 84], [112, 84, 60], [160, 130, 98], [120, 92, 70], [138, 104, 72]];
+  const sstep = (a, b, x) => { const t = G.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  function makeDust(x0, y0, x1, y1, dens, flow, n, seed) {
+    let sd = seed;
+    const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    const P = 3, W = Math.ceil((x1 - x0) * P), Hh = Math.ceil((y1 - y0) * P);
+    const layers = [], ctxs = [];
+    for (let l = 0; l < 4; l++) {
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = Hh;
+      layers.push(cv); ctxs.push(cv.getContext('2d'));
+    }
+    const layerOf = d => Math.min(3, Math.floor((1 - d) * 3 + rnd() * 1.3));
+    for (let i = 0; i < n * 0.16; i++) {          // fine powder dulling the fur
+      const x = x0 + rnd() * (x1 - x0), y = y0 + rnd() * (y1 - y0), d = dens(x, y);
+      if (rnd() > d) continue;
+      const c = ctxs[layerOf(d)], r = (3 + rnd() * 6) * P, col = DUSTC[(rnd() * DUSTC.length) | 0];
+      const px = (x - x0) * P, py = (y - y0) * P;
+      const g = c.createRadialGradient(px, py, 0, px, py, r);
+      g.addColorStop(0, `rgba(${col},0.24)`); g.addColorStop(1, `rgba(${col},0)`);
+      c.fillStyle = g; c.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < n * 2.2; i++) {       // dust clinging along single hairs
+      const x = x0 + rnd() * (x1 - x0), y = y0 + rnd() * (y1 - y0), d = dens(x, y);
+      if (rnd() > d) continue;
+      const c = ctxs[layerOf(d)], col = DUSTC[(rnd() * DUSTC.length) | 0];
+      const px = (x - x0) * P, py = (y - y0) * P, ang = flow(x, y) + (rnd() - 0.5) * 0.45;
+      if (rnd() < 0.78) {
+        const L = (0.7 + rnd() * 1.9) * P;
+        c.strokeStyle = `rgba(${col},${0.28 + rnd() * 0.32})`;
+        c.lineWidth = (0.2 + rnd() * 0.22) * P;
+        c.lineCap = 'round';
+        c.beginPath(); c.moveTo(px, py); c.lineTo(px + Math.cos(ang) * L, py + Math.sin(ang) * L); c.stroke();
+      } else {
+        const r = (0.16 + rnd() * rnd() * 0.42) * P;
+        c.fillStyle = `rgba(${col},${0.4 + rnd() * 0.35})`;
+        c.beginPath(); c.ellipse(px, py, r * 1.5, r, ang, 0, TAU); c.fill();
+      }
+    }
+    return { layers, x0, y0, w: x1 - x0, h: y1 - y0 };
+  }
+  const away = (x, y, cx, cy, r) => sstep(r, r + 5, Math.hypot(x - cx, y - cy));
+  let DUST = null;
+  function dustSets() {
+    if (DUST) return DUST;
+    DUST = {
+      side: makeDust(-100, -106, 96, 12,
+        (x, y) => G.clamp(0.95 * sstep(-50, -6, y) + 0.6 * sstep(12, 55, x) * sstep(-68, -26, y) + 0.1, 0, 1),
+        (x, y) => Math.PI - 0.25 - 0.8 * sstep(-34, -4, y), 2800, 11),
+      sideHead: makeDust(36, -68, 94, -20,
+        (x, y) => G.clamp(0.9 * Math.exp(-((x - 74) ** 2 / 200 + (y + 40) ** 2 / 80)) + 0.75 * sstep(-41, -30, y) * sstep(40, 62, x) + 0.06, 0, 1) * away(x, y, 52, -57, 12),
+        () => Math.PI - 0.15, 700, 23),
+      front: makeDust(-66, -132, 66, 6,
+        (x, y) => G.clamp(0.95 * sstep(-64, -10, y) + 0.12, 0, 1),
+        (x) => Math.PI / 2 + Math.sign(x) * 0.25, 2400, 37),
+      frontHead: makeDust(-36, -118, 36, -82,
+        (x, y) => G.clamp(0.55 * sstep(-110, -97, y) * (1 - sstep(10, 24, Math.abs(x))) + 0.06, 0, 1) * away(Math.abs(x), y, 23.5, -121, 10),
+        (x) => Math.PI / 2 + Math.sign(x) * 0.4, 500, 41),
+      curl: makeDust(-96, -114, 96, 6,
+        (x, y) => G.clamp(0.85 * sstep(-58, -6, y) + 0.1, 0, 1) * away(x, y, 36, -35, 10) * away(x, y, 53, -10, 8),
+        () => Math.PI - 0.3, 2600, 53),
+      paw: makeDust(-7, -5, 7, 9, (x, y) => G.clamp(1 - Math.hypot(x, y - 2) / 8, 0, 1), () => Math.PI / 2, 260, 67),
+    };
+    return DUST;
+  }
+  function drawDust(c, D, a, x, y) {
+    const d = H.dirt;
+    if (d < 0.01) return;
+    c.save();
+    c.globalCompositeOperation = 'source-atop';
+    for (let l = 0; l < 4; l++) {
+      const al = G.clamp(d * 4 - l, 0, 1) * a;
+      if (al < 0.01) continue;
+      c.globalAlpha = al;
+      c.drawImage(D.layers[l], D.x0 + (x || 0), D.y0 + (y || 0), D.w, D.h);
+    }
+    c.restore();
+  }
+
+  // soil grains that worked their way in between the hairs while scratching
+  const CREAMC = 'rgba(241,233,219,0.92)', GOLDC = 'rgba(206,142,74,0.92)';
+  H.grains = [];
+  H.addGrain = function () {
+    if (H.grains.length >= 64) return;
+    const R = Math.random(), rr = G.rand, sg = Math.random() < 0.5 ? -1 : 1;
+    const reg = R < 0.34 ? 'chest' : R < 0.58 ? 'paw' : R < 0.84 ? 'belly' : 'chin';
+    let s, f;
+    if (reg === 'chest') { s = [rr(32, 58), rr(-36, -14)]; f = [rr(-20, 20), rr(-74, -46)]; }
+    else if (reg === 'paw') { s = [rr(46, 64), rr(-9, -2)]; f = [sg * rr(14, 30), rr(-8, -2)]; }
+    else if (reg === 'belly') { s = [rr(-46, 28), rr(-6, 1.5)]; f = [rr(-26, 26), rr(-34, -10)]; }
+    else { s = [rr(60, 71), rr(-41, -35)]; f = [rr(-6, 6), rr(-99, -94)]; }
+    const bits = [];
+    for (let k = 0, m = 2 + ((Math.random() * 3) | 0); k < m; k++) {
+      const sh = [];
+      for (let j = 0; j < 9; j++) sh.push(rr(0.7, 1.12));
+      bits.push({ dx: rr(-1, 1), dy: rr(-0.7, 0.7), r: k ? rr(0.2, 0.42) : rr(0.38, 0.68), sh, rot: rr(0, 6.3), col: DUSTC[(Math.random() * DUSTC.length) | 0] });
+    }
+    H.grains.push({ reg, s, f, r: 1, bits, col: bits[0].col, a1: rr(-0.4, 0.4), a2: rr(-0.4, 0.4), o: rr(0.2, 0.6) });
+  };
+  function crumbPath(c, x, y, r, sh, rot) {
+    // a smooth, lumpy outline through 9 jittered points
+    const n = sh.length, P = [];
+    for (let j = 0; j < n; j++) { const an = rot + j * TAU / n; P.push([x + Math.cos(an) * r * sh[j], y + Math.sin(an) * r * sh[j] * 0.85]); }
+    c.beginPath();
+    c.moveTo((P[n - 1][0] + P[0][0]) / 2, (P[n - 1][1] + P[0][1]) / 2);
+    for (let j = 0; j < n; j++) { const q = P[(j + 1) % n]; c.quadraticCurveTo(P[j][0], P[j][1], (P[j][0] + q[0]) / 2, (P[j][1] + q[1]) / 2); }
+    c.closePath();
+  }
+  function drawGrains(c, a, pose, head) {
+    if (!H.grains.length) return;
     c.save();
     c.lineCap = 'round';
+    c.globalCompositeOperation = 'source-atop';
+    for (const g of H.grains) {
+      if ((g.reg === 'chin') !== head) continue;
+      const p = pose === 'side' ? g.s : g.f;
+      const sc = pose === 'side' ? 1 : 1 / FS;
+      c.globalAlpha = a;
+      for (const b of g.bits) {
+        const x = p[0] + b.dx * 1.6 * sc, y = p[1] + b.dy * 1.6 * sc, r = b.r * sc;
+        // a soft shadow where the crumb presses into the coat
+        c.fillStyle = 'rgba(70,48,30,0.22)';
+        crumbPath(c, x + r * 0.15, y + r * 0.35, r * 1.35, b.sh, b.rot); c.fill();
+        c.fillStyle = `rgb(${b.col})`;
+        crumbPath(c, x, y, r, b.sh, b.rot); c.fill();
+        c.fillStyle = 'rgba(210,180,144,0.22)';
+        crumbPath(c, x - r * 0.2, y - r * 0.25, r * 0.4, b.sh, b.rot); c.fill();
+      }
+      // a few fine hairs lying across the crumbs, so they sit between them
+      c.strokeStyle = pose === 'side' && p[1] < -24 && !head ? 'rgba(206,142,74,0.42)' : `rgba(${Math.round(236 - 50 * H.dirt)},${Math.round(226 - 56 * H.dirt)},${Math.round(212 - 60 * H.dirt)},0.38)`;
+      c.lineWidth = 0.32 * (pose === 'side' ? 1 : 1.15);
+      const fa = pose === 'side' ? Math.PI - 0.55 : Math.PI / 2;
+      const L = (pose === 'side' ? 4.6 : 5.6);
+      for (const [da, off] of [[g.a1, g.o], [g.a2, -g.o * 0.9], [(g.a1 + g.a2) * 0.5, g.o * 0.2 - 0.3]]) {
+        const ang = fa + da * 0.5, nx = -Math.sin(ang) * off * 1.4 * sc, ny = Math.cos(ang) * off * 1.4 * sc;
+        c.beginPath();
+        c.moveTo(p[0] + nx - Math.cos(ang) * L * 0.5, p[1] + ny - Math.sin(ang) * L * 0.5);
+        c.quadraticCurveTo(p[0] + nx, p[1] + ny - 0.25, p[0] + nx + Math.cos(ang) * L * 0.5, p[1] + ny + Math.sin(ang) * L * 0.5);
+        c.stroke();
+      }
+    }
+    c.restore();
+  }
+
+  // ------------------------------------------------------------ whiskers
+  // Whiskers are traced in world space: where a whisker meets soil (or the glass)
+  // it bends away from the wall. They are drawn after the body, on top.
+  const HC = { w: 0, h: 0, k: 1, bx0: 0, by0: 0 };
+  H.wl = []; H.wb = {};
+  function whiskers(c, ox, oy, side, baseA, n, len, alpha, key) {
+    const M = c.getTransform(), k = HC.k;
+    const tf = (x, y) => [(M.a * x + M.c * y + M.e) / k + HC.bx0, (M.b * x + M.d * y + M.f) / k + HC.by0];
     const w = Math.sin(H.whiskPh) * H.whisk;
+    const bend = H.wb[key] || (H.wb[key] = new Float32Array(n));
+    const kk = Math.min(1, (H.lastDt || 0.016) * 16);
+    const sx = ox + H.sniff * 0.6, sy = oy - H.sniff * 0.5;
     for (let i = 0; i < n; i++) {
       const a = baseA + (i - (n - 1) / 2) * 0.13 + w * (0.6 + i * 0.08);
       const L = len * (0.8 + 0.25 * Math.sin(i * 2.1 + 1));
-      const ex = ox + Math.cos(a) * L * side, ey = oy + Math.sin(a) * L;
-      const mx = ox + Math.cos(a) * L * 0.5 * side, my = oy + Math.sin(a) * L * 0.5 + L * 0.06;
-      c.strokeStyle = `rgba(255,250,240,${alpha * (0.45 + (i % 2) * 0.15)})`;
-      c.lineWidth = 0.55;
-      c.beginPath(); c.moveTo(ox, oy); c.quadraticCurveTo(mx, my, ex, ey); c.stroke();
+      let sc = -1;
+      for (let q = 0.3; q <= 1.001; q += 0.1) {
+        const p = tf(sx + Math.cos(a) * L * q * side, sy + Math.sin(a) * L * q);
+        if (B.solidAt(p[0], p[1])) { sc = q; break; }
+      }
+      let target = 0;
+      if (sc > 0) {
+        const t1 = tf(sx + Math.cos(a + 0.7) * L * side, sy + Math.sin(a + 0.7) * L);
+        const t2 = tf(sx + Math.cos(a - 0.7) * L * side, sy + Math.sin(a - 0.7) * L);
+        const f1 = !B.solidAt(t1[0], t1[1]), f2 = !B.solidAt(t2[0], t2[1]);
+        const sgn = f1 && !f2 ? 1 : f2 && !f1 ? -1 : (i >= (n - 1) / 2 ? 1 : -1);
+        target = sgn * (1 - sc) * 2.0;
+      }
+      bend[i] += (target - bend[i]) * kk;
+      const cq = sc > 0 ? sc : 0.5;
+      const cx = sx + Math.cos(a) * L * cq * side, cy = sy + Math.sin(a) * L * cq + (sc > 0 ? 0 : L * 0.06);
+      const ab = a + bend[i];
+      const ex = cx + Math.cos(ab) * L * (1 - cq) * side, ey = cy + Math.sin(ab) * L * (1 - cq) + (sc > 0 ? 0 : L * 0.04);
+      H.wl.push({ p0: tf(sx, sy), p1: tf(cx, cy), p2: tf(ex, ey), al: alpha * (0.5 + (i % 2) * 0.16) });
+    }
+  }
+  function drawWhiskers(c) {
+    c.save();
+    c.lineCap = 'round';
+    const dim = 1 - H.under * 0.22;
+    const col = `${(255 * dim) | 0},${(250 * dim) | 0},${(238 * dim) | 0}`;
+    const q = (a, b, cc, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * cc;
+    for (const w of H.wl) {
+      // a whisker tapers from a stiff root to a fine, fainter tip
+      let x0 = w.p0[0], y0 = w.p0[1];
+      c.lineCap = 'butt';   // segments meet without overlapping (no beads)
+      for (let i = 1; i <= 6; i++) {
+        const t = i / 6, x1 = q(w.p0[0], w.p1[0], w.p2[0], t), y1 = q(w.p0[1], w.p1[1], w.p2[1], t);
+        c.strokeStyle = `rgba(${col},${w.al * (1 - 0.45 * t)})`;
+        c.lineWidth = 0.95 * (1 - 0.72 * (t - 1 / 12));
+        c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+        x0 = x1; y0 = y1;
+      }
+    }
+    c.restore();
+  }
+
+  // the nose twitches up and flares while sniffing
+  function drawNose(c, name, a) {
+    const p = G.anc(name, 'pivot'), s = H.sniff;
+    c.save();
+    c.translate(p[0] + (name === 'nose_side' ? s * 0.8 : 0), p[1] - s * 1.7);
+    c.scale(1 + s * 0.13, 1 - s * 0.22);
+    c.translate(-p[0], -p[1]);
+    G.spr(c, name, 0, 0, { alpha: a });
+    c.restore();
+  }
+
+  // belly hairs brushing the ground while digging: swept against the motion
+  const BELLY = [[-70, -1], [-62, 3.5], [-10, 4.2], [5, 3.6], [15, 0.8], [25, -1], [35, -4.4], [42, -9]];
+  function bellyY(x) {
+    for (let i = 1; i < BELLY.length; i++) if (x <= BELLY[i][0]) { const [x0, y0] = BELLY[i - 1], [x1, y1] = BELLY[i]; return G.lerp(y0, y1, (x - x0) / (x1 - x0)); }
+    return BELLY[BELLY.length - 1][1];
+  }
+  const hsh = i => { const v = Math.sin(i * 91.3 + 7.1) * 43758.5; return v - Math.floor(v); };
+  function bellyFringe(c, a) {
+    const rub = H.rub, v = H.rubV;
+    c.save();
+    c.lineCap = 'round';
+    const dt = G.clamp(H.dirt, 0, 1);
+    for (let i = 0; i < 140; i++) {
+      const x = -62 + i * 0.72 + (hsh(i) - 0.5) * 1.2;
+      const y0 = bellyY(x) - 0.6 - hsh(i * 17) * 1.2;
+      const L = (3.6 + hsh(i * 3) * 3.8) * (1 - 0.15 * rub);
+      // pressed against the floor and swept back against the scoot
+      const ang = G.clamp(Math.PI / 2 + 0.8 + v * 0.5 * (0.7 + hsh(i * 7) * 0.5) + (hsh(i * 5) - 0.5) * 0.45, 0.45, Math.PI - 0.08);
+      const sh = 0.8 + hsh(i * 11) * 0.2;
+      const r = G.lerp(234 * sh, 150, dt * 0.45), g = G.lerp(224 * sh, 116, dt * 0.45), b = G.lerp(208 * sh, 84, dt * 0.45);
+      const al = (0.55 + hsh(i * 19) * 0.35) * a * rub, w = 0.22 + hsh(i * 13) * 0.18;
+      const mx = x + Math.cos(ang) * L * 0.5, my = y0 + Math.sin(ang) * L * 0.5 + 0.35;
+      const ex = x + Math.cos(ang - 0.12) * L, ey = y0 + Math.sin(ang - 0.12) * L + 0.2;
+      // a tapering hair: thicker root half, fine tip half
+      c.strokeStyle = `rgba(${r | 0},${g | 0},${b | 0},${al})`;
+      c.lineWidth = w;
+      c.beginPath(); c.moveTo(x, y0); c.lineTo(mx, my); c.stroke();
+      c.strokeStyle = `rgba(${r | 0},${g | 0},${b | 0},${al * 0.7})`;
+      c.lineWidth = w * 0.5;
+      c.beginPath(); c.moveTo(mx, my); c.lineTo(ex, ey); c.stroke();
     }
     c.restore();
   }
@@ -54,9 +291,9 @@
     const bsx = 1 - br * 0.35, bsy = 1 + br;
     const ph = H.walkPh * TAU;
     const bob = H.moving ? -Math.abs(Math.sin(ph)) * 1.6 : 0;
-    const crouch = H.crouch * 3;
+    const crouch = H.crouch * 3 + H.rub * 2.2;
     c.save();
-    c.translate(0, bob + crouch);
+    c.translate(H.scoot, bob + crouch);
     // legs
     const sh = G.anc('side_body', 'shF'), hp = G.anc('side_body', 'hipF');
     const leg = (name, x, y, off, front) => {
@@ -76,7 +313,7 @@
     const nk = G.anc('side_head', 'neck');
     const headTf = () => {
       c.translate(nk[0], nk[1] + H.headY);
-      c.rotate(H.head + (H.digging ? 0.22 : 0));
+      c.rotate(H.head + (H.digging ? 0.22 : 0) + H.sniff * 0.025);
       c.translate(-nk[0], -nk[1]);
     };
     // far ear (behind)
@@ -85,6 +322,7 @@
     G.spr(c, 'ear_side_far', ef[0], ef[1], { anchor: 'pivot', rot: -0.45 + H.ears[1] - H.earFold * 0.75, alpha: a });
     c.restore();
     G.spr(c, 'side_body', 0, 0, { sx: bsx, sy: bsy, alpha: a });
+    if (H.rub > 0.02) bellyFringe(c, a);
     leg('leg_hind', hp[0], hp[1], 0.0, false);
     leg('leg_front', sh[0], sh[1], 0.5, true);
     // side cheek bulge
@@ -93,12 +331,17 @@
       const s = 0.45 + 0.9 * H.fill;
       G.spr(c, 'cheek_side', ck[0] + 4 + H.fill * 6, ck[1] + 4 + H.fill * 7, { anchor: 'pivot', sx: s * (1 + H.wob * 0.05), sy: s * (1 - H.wob * 0.05), alpha: a * Math.min(1, H.fill * 4) });
     }
+    drawDust(c, dustSets().side, a);
+    drawGrains(c, a, 'side', false);
     c.save(); headTf();
     G.spr(c, headName('side', eyeSuffix()), 0, 0, { alpha: a });
+    drawDust(c, dustSets().sideHead, a);
+    drawGrains(c, a, 'side', true);
+    drawNose(c, 'nose_side', a);
     const ea = G.anc('side_head', 'ear');
     G.spr(c, 'ear_side', ea[0], ea[1], { anchor: 'pivot', rot: -0.22 + H.ears[0] - H.earFold * 0.85, sy: 1 - H.earFold * 0.15, alpha: a });
     const wk = G.anc('side_head', 'whisk');
-    whiskers(c, wk[0], wk[1], 1, 0.05, 7, 34, a);
+    whiskers(c, wk[0], wk[1], 1, 0.05, 7, 34, a, 'side');
     c.restore();
     c.restore();
   }
@@ -111,7 +354,7 @@
     const nk = G.anc('front_head', 'neck');
     const hd = H.paw.up < 0 ? -H.paw.up * 7 : 0;  // head dips when reaching down
     const headTf = () => {
-      c.translate(nk[0], nk[1] + hd + H.headY);
+      c.translate(nk[0], nk[1] + hd + H.headY - H.sniff * 0.6);
       c.rotate(H.tiltSide);
       c.translate(-nk[0], -nk[1]);
     };
@@ -125,6 +368,8 @@
     const fL = G.anc('front_body', 'footL'), fR = G.anc('front_body', 'footR');
     G.spr(c, 'foot_front', fL[0], fL[1], { anchor: 'pivot', sx: -1, alpha: a });
     G.spr(c, 'foot_front', fR[0], fR[1], { anchor: 'pivot', alpha: a });
+    drawDust(c, dustSets().front, a);
+    drawGrains(c, a, 'front', false);
     // head + cheeks
     c.save(); headTf();
     G.spr(c, headName('front', eyeSuffix()), 0, 0, { alpha: a });
@@ -133,9 +378,12 @@
     const csx = 1 + 0.85 * f + w * 0.06, csy = 1 + 0.72 * f - w * 0.04;
     G.spr(c, 'cheek_front', cR[0], cR[1], { anchor: 'pivot', sx: csx, sy: csy, alpha: a });
     G.spr(c, 'cheek_front', cL[0], cL[1], { anchor: 'pivot', sx: -csx, sy: csy, alpha: a });
+    drawDust(c, dustSets().frontHead, a);
+    drawGrains(c, a, 'front', true);
+    drawNose(c, 'nose_front', a);
     const wL = G.anc('front_head', 'whiskL'), wR = G.anc('front_head', 'whiskR');
-    whiskers(c, wR[0] + f * 4, wR[1], 1, 0.08, 6, 30, a);
-    whiskers(c, wL[0] - f * 4, wL[1], -1, 0.08, 6, 30, a);
+    whiskers(c, wR[0] + f * 4, wR[1], 1, 0.08, 6, 30, a, 'fR');
+    whiskers(c, wL[0] - f * 4, wL[1], -1, 0.08, 6, 30, a, 'fL');
     c.restore();
     // paws
     const hL = G.anc('front_body', 'handL'), hR = G.anc('front_body', 'handR');
@@ -166,6 +414,8 @@
     }
     G.spr(c, 'paw_front', pR[0], pR[1], { anchor: 'pivot', alpha: a });
     G.spr(c, 'paw_front', pL[0], pL[1], { anchor: 'pivot', sx: -1, alpha: a });
+    drawDust(c, dustSets().paw, a, pR[0], pR[1]);
+    drawDust(c, dustSets().paw, a, pL[0], pL[1]);
     c.restore();
   }
 
@@ -174,6 +424,7 @@
     c.scale(CURL_S, CURL_S);
     const br = Math.sin(H.breathPh) * (1 + (H.sigh || 0) * 1.6);   // an occasional deep sleepy sigh
     G.spr(c, 'curl', 0, 0, { sx: 1 + br * 0.008, sy: 1 + br * 0.028, alpha: a });
+    drawDust(c, dustSets().curl, a);
     const e = G.anc('curl', 'ear');
     // ear folded flat against the head while asleep: only a soft dark crease shows
     c.save();
@@ -197,12 +448,62 @@
     else drawCurl(c, a);
   }
 
+  // ---------------------------------------------------- burrow lighting
+  // The hamster is painted on its own canvas, then lit: in the burrow it is dim
+  // and warm, with extra fur contrast and a soft rim of light on the hair tips
+  // along its top, so the fur still reads in the half-dark.
+  function canvases(w, h) {
+    if (HC.cw >= w && HC.ch >= h && HC.cw <= w * 1.5 + 64 && HC.ch <= h * 1.5 + 64) return;
+    const W = Math.ceil(w / 64) * 64, Hh = Math.ceil(h / 64) * 64;
+    for (const key of ['h', 'm', 'r']) {
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = Hh;
+      HC[key] = cv; HC[key + 'x'] = cv.getContext('2d');
+    }
+    HC.cw = W; HC.ch = Hh;
+  }
+  function light(pw, ph) {
+    const U = H.under, k = HC.k;
+    const hx = HC.hx, mx = HC.mx, rx = HC.rx;
+    mx.globalCompositeOperation = 'source-over'; mx.globalAlpha = 1;
+    mx.clearRect(0, 0, pw, ph); mx.drawImage(HC.h, 0, 0);
+    if (U > 0.02) {
+      // dim, warm light falling from above
+      const top = (H.y - H.lift - 130 - HC.by0) * k, bot = (H.y + 4 - HC.by0) * k;
+      const g = hx.createLinearGradient(0, top, 0, bot);
+      const m = d => Math.round(G.lerp(255, d, U));
+      g.addColorStop(0, `rgb(${m(214)},${m(202)},${m(188)})`);
+      g.addColorStop(1, `rgb(${m(136)},${m(124)},${m(112)})`);
+      hx.globalCompositeOperation = 'multiply';
+      hx.fillStyle = g; hx.fillRect(0, 0, pw, ph);
+    }
+    // fur micro-contrast: overlay the hamster onto itself
+    hx.globalCompositeOperation = 'overlay';
+    hx.globalAlpha = 0.1 + 0.24 * U;
+    hx.drawImage(HC.m, 0, 0);
+    hx.globalAlpha = 1;
+    hx.globalCompositeOperation = 'destination-in';
+    hx.drawImage(HC.m, 0, 0);
+    if (U > 0.02) {
+      // rim light: the silhouette minus itself shifted down leaves the top edge
+      rx.globalCompositeOperation = 'source-over'; rx.globalAlpha = 1;
+      rx.clearRect(0, 0, pw, ph); rx.drawImage(HC.m, 0, 0);
+      rx.globalCompositeOperation = 'source-in';
+      rx.fillStyle = 'rgb(255,214,160)'; rx.fillRect(0, 0, pw, ph);
+      rx.globalCompositeOperation = 'destination-out';
+      rx.drawImage(HC.m, -1.0 * k, 3.2 * k);
+      hx.globalCompositeOperation = 'lighter';
+      hx.globalAlpha = 0.5 * U;
+      hx.drawImage(HC.r, 0, 0);
+      hx.globalAlpha = 1;
+    }
+    hx.globalCompositeOperation = 'source-over';
+  }
+
   G.drawHamster = function (c) {
+    // contact shadow, straight onto the scene
     c.save();
     c.translate(H.x, H.y - H.lift);
-    // contact shadow
     const sw = H.pose === 'front' ? 42 : H.pose === 'curl' ? 70 : 66;
-    c.save();
     c.rotate(H.tilt);
     const g = c.createRadialGradient(0, 0, 2, 0, 0, sw * G.HS);
     g.addColorStop(0, 'rgba(15,8,2,0.42)'); g.addColorStop(1, 'rgba(15,8,2,0)');
@@ -210,14 +511,51 @@
     c.scale(1, 0.16);
     c.beginPath(); c.arc(0, 0, sw * G.HS, 0, TAU); c.fill();
     c.restore();
-    c.rotate(H.tilt);
-    c.scale(G.HS * H.dir, G.HS);
+    // the hamster itself, on its own canvas
+    const M = c.getTransform();
+    const bw = 400, bh = 340;
+    const bx0 = H.x - 200, by0 = H.y - H.lift - 240;
+    const k = Math.min(Math.hypot(M.a, M.b), 2400 / bw);
+    const pw = Math.ceil(bw * k), ph = Math.ceil(bh * k);
+    canvases(pw, ph);
+    Object.assign(HC, { k, bx0, by0 });
+    const x = HC.hx;
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1;
+    x.clearRect(0, 0, HC.cw, HC.ch);
+    x.setTransform(k, 0, 0, k, -bx0 * k, -by0 * k);
+    H.wl.length = 0;
+    x.save();
+    x.translate(H.x, H.y - H.lift);
+    x.rotate(H.tilt);
+    x.scale(G.HS * H.dir, G.HS);
+    if (H.shake > 0.01) {
+      // a quick whole-body shake
+      const s = H.shake, q = Math.sin(H.shakePh);
+      x.translate(0, -32);
+      x.rotate(q * 0.1 * s);
+      x.scale(1 + Math.sin(H.shakePh * 2 + 1) * 0.035 * s, 1 - Math.sin(H.shakePh * 2 + 1) * 0.025 * s);
+      x.translate(q * 1.5 * s, 32);
+    }
     if (H.prev && H.poseK < 1) {
       // the old pose fades out underneath; the new one is drawn opaque on top
-      drawPose(c, H.prev, 1 - H.poseK);
-      drawPose(c, H.pose, 1);
-    } else drawPose(c, H.pose, 1);
-    c.restore();
+      drawPose(x, H.prev, 1 - H.poseK);
+      drawPose(x, H.pose, 1);
+    } else drawPose(x, H.pose, 1);
+    x.restore();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    light(pw, ph);
+    if (H.shake > 0.2) {
+      // the coat is a blur while it shakes: faint copies either side
+      c.save();
+      c.globalAlpha = 0.2 * H.shake;
+      const o = 2.2 * G.HS;
+      c.drawImage(HC.h, 0, 0, pw, ph, bx0 - o, by0, pw / k, ph / k);
+      c.drawImage(HC.h, 0, 0, pw, ph, bx0 + o, by0 - o * 0.3, pw / k, ph / k);
+      c.restore();
+    }
+    c.drawImage(HC.h, 0, 0, pw, ph, bx0, by0, pw / k, ph / k);
+    drawWhiskers(c);
   };
 
   // hit test (world point)
@@ -276,6 +614,31 @@
       H.whisk = 0;
     }
     H.headY = Math.sin(H.breathPh) * 0.3;
+    // sniffing: short bursts of quick nose twitches (more often when exploring underground)
+    if (!H.sleeping && !H.paw.nib && H.shake < 0.05) {
+      if (H.sniffB > 0) {
+        H.sniffB -= dt; H.sniffPh += dt * TAU * 8.5;
+        H.sniffK = Math.min(1, H.sniffK + dt * 10);
+      } else {
+        H.sniffK = Math.max(0, H.sniffK - dt * 6);
+        if ((H.sniffNext -= dt) <= 0) {
+          H.sniffB = G.rand(0.5, 1.6);
+          H.sniffNext = (H.sniffUp || H.under > 0.5 || H.digging) ? G.rand(0.5, 1.8) : G.rand(1.4, 4.2);
+          H.whiskT = Math.max(H.whiskT, H.sniffB);
+          if (Math.random() < 0.6) SND.sniff();
+        }
+      }
+    } else H.sniffK = Math.max(0, H.sniffK - dt * 6);
+    H.sniff = H.sniffK * (0.5 + 0.5 * Math.sin(H.sniffPh));
+    // how deep in the burrow (for the light)
+    const ut = H.inWheel ? 0 : G.clamp((H.y - G.surfY(H.x) - 6) / 45, 0, 1);
+    H.under += (ut - H.under) * Math.min(1, dt * 4);
+    // belly pressed to the floor while digging; the body scoots back and forth
+    H.rub += ((H.digging ? 1 : 0) - H.rub) * Math.min(1, dt * 6);
+    if (H.digging) H.scootPh += dt * TAU * 1.6;
+    H.scoot = Math.sin(H.scootPh) * 1.8 * H.rub;
+    H.rubV = Math.cos(H.scootPh);
+    if (H.shake > 0) H.shakePh += dt * TAU * 13;
     // inside a narrow tunnel the ears fold back
     let tun = H.y > G.surfY(H.x) + 12 && !H.inWheel;
     if (tun) for (const r of B.rooms) { if (r.prog > 0.5 && Math.abs(H.x - r.cx) < r.rx * 0.8 && H.y < r.cy + r.ry && H.y > r.cy - r.ry) { tun = false; break; } }
@@ -323,6 +686,18 @@
     return st.i >= P.length - 1;
   }
 
+  // side-pose body point -> world
+  function l2w(x, y) {
+    const sx = x * G.HS * H.dir, sy = y * G.HS, ct = Math.cos(H.tilt), st = Math.sin(H.tilt);
+    return [H.x + sx * ct - sy * st, H.y - H.lift + sx * st + sy * ct];
+  }
+  H.l2w = l2w;
+  // a small crumb of soil falling from the fur
+  function crumb(x, y, vx, vy, col, r) {
+    G.dirt(x, y, vx, vy, 1, col);
+    G.parts[G.parts.length - 1].r = r;
+  }
+
   // ============================================================== actions
   const A = H.A = {};
   A.walk = (dest, opt) => ({
@@ -343,6 +718,11 @@
           H.loc = onSurf ? { surf: H.x } : { room: rm.id, x: H.x };
           return true;
         }
+      }
+      if (H.dirt > 0.2 && Math.random() < dt * 2.5 * H.dirt) {
+        const p = l2w(G.rand(-50, 40), -2);
+        crumb(p[0], p[1], 0, 0, null, G.rand(0.8, 1.6));
+        H.dirt = Math.max(0, H.dirt - 0.003);
       }
       const sp = (this.opt.run || H.fill > 0.4) ? 175 : 125;
       this.v = Math.min(sp, (this.v || 40) + dt * 400);
@@ -385,6 +765,13 @@
         H.paw.groom = Math.min(1, H.paw.groom + dt * 4) * (this.t < dur - 0.3 ? 1 : 0.5);
         H.eyes = this.t > 0.3 && this.t < dur - 0.3 ? 'shut' : 'half';
         H.tiltSideT = Math.sin(this.t * 2.2) * 0.12;
+        // grooming combs the soil out of the fur
+        H.dirt = Math.max(0, H.dirt - dt * 0.05);
+        if (H.grains.length && Math.random() < dt * 1.6) {
+          H.grains.splice((Math.random() * H.grains.length) | 0, 1);
+          const m = G.hamsterMouth();
+          crumb(m[0] + G.rand(-10, 10), m[1] + 10, G.rand(-30, 30), -10, null, G.rand(0.8, 1.5));
+        }
       }
       if (mode === 'drink') {
         H.tiltSideT = 0; H.headY = -2;
@@ -510,11 +897,31 @@
         H.moving = true; H.digging = false; H.walkPh += 125 * dt / 34;
         return false;
       }
+      // every so often stop and shake the dust off
+      if (this.sub) {
+        if (this.sub.update(dt)) { this.sub.stop(); this.sub = null; }
+        return false;
+      }
+      this.sk = (this.sk || 0) + dt;
+      if (this.sk > 8 && H.dirt > 0.7) { this.sk = 0; this.sub = A.shake(); this.sub.start(); return false; }
       H.moving = false;
       H.digging = true;
       H.digPh += dt * TAU * 6.5;
       this.t += dt;
-      if ((this.st -= dt) <= 0) { SND.scratch(0.8 + Math.random() * 0.4); this.st = G.rand(0.08, 0.16); }
+      // soil works into the fur: dust builds up, grains get caught between the hairs
+      H.dirt = Math.min(1, H.dirt + dt * 0.045);
+      if ((this.st -= dt) <= 0) {
+        SND.scratch(0.8 + Math.random() * 0.4); this.st = G.rand(0.08, 0.16);
+        if (Math.random() < 0.3) H.addGrain();
+      }
+      // belly fur brushing the floor: a puff of dust at each turn of the scoot
+      const rs = H.rubV > 0;
+      if (rs !== this.rs) {
+        this.rs = rs;
+        const p = l2w(G.rand(-40, 20), 2);
+        G.puff(p[0], p[1], 2, '170,140,108', 1.1, 0.34);
+        if (Math.random() < 0.6) SND.rub();
+      }
       if (this.phase === 'tunnel' && H.replan) {
         // the child offered something: back out along the dug part and go see
         H.replan = false; H.digging = false; H.queue.length = 0;
@@ -559,6 +966,7 @@
       H.y = B.floorY(r, H.x);
       H.dir = Math.cos(this.rt * 1.4) > 0 ? 1 : -1;
       H.tiltT = 0;
+      if (k < 1) B.carvePocket(r, H.x, H.y);
       if (Math.random() < dt * 20) {
         const fx = H.x + 50 * H.dir, fy = H.y - 30;
         G.dirt(fx, fy, -H.dir * G.rand(60, 150), -G.rand(30, 120), 2);
@@ -571,8 +979,48 @@
       }
       return false;
     },
-    stop() { H.digging = false; },
+    stop() { H.digging = false; if (this.sub) this.sub.stop(); },
   });
+
+  // shake the whole body like after a dust bath: powder and grains fall off
+  A.shake = () => ({
+    name: 'shake', t: 0, D: 0.9,
+    start() {
+      setPose('side'); H.moving = false; H.digging = false; H.tiltT = 0; SND.shake();
+      // the first jolt throws a pale cloud of dry soil off the coat
+      for (let i = 0, n = Math.round(4 + 14 * H.dirt); i < n; i++) {
+        const p = l2w(G.rand(-80, 60), G.rand(-80, -10));
+        G.puff(p[0], p[1], 1, '190,162,128', 2.2, 0.5);
+      }
+    },
+    update(dt) {
+      this.t += dt;
+      const k = this.t / this.D;
+      H.shake = k < 0.15 ? k / 0.15 : k > 0.75 ? Math.max(0, (1 - k) / 0.25) : 1;
+      H.ears[0] = Math.sin(this.t * 60) * 0.3; H.ears[1] = -H.ears[0];
+      if (Math.random() < dt * (14 + 40 * H.dirt) * H.shake) {
+        const p = l2w(G.rand(-70, 55), G.rand(-68, -4));
+        crumb(p[0], p[1], G.rand(-90, 90), G.rand(-90, -10), `rgb(${DUSTC[(Math.random() * DUSTC.length) | 0]})`, G.rand(0.7, 1.8));
+      }
+      // the dry powder lifts off the coat as a pale cloud
+      if (Math.random() < dt * 44 * H.shake * (0.25 + H.dirt)) {
+        const p = l2w(G.rand(-70, 55), G.rand(-70, -6));
+        G.puff(p[0], p[1], 1, '190,162,128', 2.0, 0.46);
+      }
+      if (H.grains.length && Math.random() < dt * 40) {
+        const g = H.grains.splice((Math.random() * H.grains.length) | 0, 1)[0];
+        const p = l2w(g.s[0], g.s[1]);
+        crumb(p[0], p[1], G.rand(-60, 60), G.rand(-60, 0), `rgb(${g.col})`, g.r * G.HS);
+      }
+      H.dirt *= Math.pow(0.25, dt / this.D);
+      if (this.t >= this.D) {
+        H.grains.splice(0, Math.floor(H.grains.length * 0.8));
+        return true;
+      }
+    },
+    stop() { H.shake = 0; H.ears = [0, 0]; },
+  });
+
   function finish(a, r) {
     H.digging = false;
     if (r) {
@@ -735,6 +1183,7 @@
   };
 
   H.update = function (dt) {
+    if (dt > 0) H.lastDt = dt;
     life(dt);
     if (H.overlay) {
       const done = H.overlay.update(dt);

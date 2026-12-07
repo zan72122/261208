@@ -615,8 +615,15 @@
     for (let i = 0; i < n; i++) {
       G.parts.push({
         x, y, vx: vx + G.rand(-40, 40), vy: vy + G.rand(-50, 10), life: G.rand(0.5, 0.9), t: 0,
-        r: G.rand(1.6, 4.2), col: col || ['#6b4528', '#7d5334', '#5a3a22', '#8a6040'][(Math.random() * 4) | 0], g: 520,
+        r: G.rand(1.2, 3.4), col: col || ['#6b4528', '#7d5334', '#5a3a22', '#8a6040'][(Math.random() * 4) | 0], g: 520,
+        sh: Array.from({ length: 6 }, () => G.rand(0.7, 1.15)), rot: G.rand(0, 6.28),
       });
+    }
+  };
+  // soft dust cloud
+  G.puff = function (x, y, n, col, size, alpha) {
+    for (let i = 0; i < n; i++) {
+      G.parts.push({ x: x + G.rand(-6, 6), y: y + G.rand(-4, 4), vx: G.rand(-30, 30), vy: G.rand(-30, -5), life: G.rand(0.7, 1.3), t: 0, r: G.rand(4, 8) * (size || 1), col: 'puff', pc: col || '122,88,58', pa: alpha || 0.3, g: -8 });
     }
   };
   G.sparkle = function (x, y, n) {
@@ -643,9 +650,27 @@
         c.moveTo(p.x, p.y - r * 2); c.lineTo(p.x + r * 0.5, p.y - r * 0.5); c.lineTo(p.x + r * 2, p.y); c.lineTo(p.x + r * 0.5, p.y + r * 0.5);
         c.lineTo(p.x, p.y + r * 2); c.lineTo(p.x - r * 0.5, p.y + r * 0.5); c.lineTo(p.x - r * 2, p.y); c.lineTo(p.x - r * 0.5, p.y - r * 0.5);
         c.fill();
+      } else if (p.col === 'puff') {
+        const r = p.r * (1 + 1.6 * p.t / p.life);
+        const g = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+        g.addColorStop(0, `rgba(${p.pc},${p.pa * a})`); g.addColorStop(1, `rgba(${p.pc},0)`);
+        c.globalAlpha = 1;
+        c.fillStyle = g; c.beginPath(); c.arc(p.x, p.y, r, 0, 7); c.fill();
       } else if (p.col === 'shred') {
         c.strokeStyle = `rgba(245,240,230,${a})`; c.lineWidth = 1.6;
         c.beginPath(); c.moveTo(p.x - 4, p.y); c.lineTo(p.x + 4, p.y + 1.5); c.stroke();
+      } else if (p.sh) {
+        // an irregular little crumb of soil, lit from above
+        c.globalAlpha = Math.min(1, a * 2);
+        c.fillStyle = p.col;
+        c.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const an = p.rot + i * 1.047, rr = p.r * p.sh[i];
+          i ? c.lineTo(p.x + Math.cos(an) * rr, p.y + Math.sin(an) * rr) : c.moveTo(p.x + Math.cos(an) * rr, p.y + Math.sin(an) * rr);
+        }
+        c.closePath(); c.fill();
+        c.fillStyle = 'rgba(255,230,190,0.22)';
+        c.beginPath(); c.arc(p.x - p.r * 0.25, p.y - p.r * 0.3, p.r * 0.45, 0, 7); c.fill();
       } else {
         c.globalAlpha = Math.min(1, a * 2);
         c.fillStyle = p.col;

@@ -137,9 +137,8 @@ def side_head_set(seed=21):
     lay = paint_fur(cv, base, tip, root, length, (fx, fy), density=1.9, seed=seed, shade=sh,
                     width=(2, 3), fuzz=0.3, jitter=8, clump=8, droop=0.06)
     img = finish(cv, lay)
-    # nose
-    img = paint_skin(img, cv, (76.6, -46.4), (3.6, 3.1), 10, '#f2bdb4', '#c98580', soft=0.35, gloss=0.35)
-    img = paint_skin(img, cv, (78.0, -45.4), (1.2, 0.75), 30, '#6b3b38', '#8c524c', soft=0.5)
+    # the nose is a separate sprite (nose_side) so it can twitch while sniffing
+    side_nose()
     ink(img, lambda d: d.line([cv.fpx(77.4, -43.6), cv.fpx(76.6, -41.0), cv.fpx(74.6, -39.4)], fill=(120, 82, 70, 150), width=2))
     img = fade_alpha(img, cv, lambda X, Y: smoothstep(6, 20, X + 0.25 * (Y + 50)))
     vs = eye_variants(img, cv, [dict(c=(ex, ey), r=(6.8, 6.3), ang=-8)])
@@ -339,6 +338,23 @@ def front_body(seed=61, name='front_body'):
                          'footL': cv.fpx(-20, -4), 'footR': cv.fpx(20, -4)})
 
 
+def side_nose():
+    cv = Canvas(70, -52, 84, -40, 23)
+    img = Image.new('RGBA', (cv.W, cv.H), (0, 0, 0, 0))
+    img = paint_skin(img, cv, (76.6, -46.4), (3.6, 3.1), 10, '#f2bdb4', '#c98580', soft=0.35, gloss=0.35)
+    img = paint_skin(img, cv, (78.0, -45.4), (1.2, 0.75), 30, '#6b3b38', '#8c524c', soft=0.5)
+    save('nose_side', img, cv, {'pivot': cv.fpx(76.6, -46.4)})
+
+
+def front_nose():
+    cv = Canvas(-7, -114, 7, -103, 73)
+    img = Image.new('RGBA', (cv.W, cv.H), (0, 0, 0, 0))
+    img = paint_skin(img, cv, (0, -108.6), (3.9, 2.9), 0, '#f2bdb4', '#c98580', soft=0.35, gloss=0.3)
+    for sx_ in (-1, 1):
+        img = paint_skin(img, cv, (sx_ * 1.7, -108.0), (1.0, 0.7), sx_ * 25, '#6b3b38', '#8c524c', soft=0.5)
+    save('nose_front', img, cv, {'pivot': cv.fpx(0, -108.6)})
+
+
 FEYE = (23.5, -121)
 
 
@@ -380,10 +396,8 @@ def front_head_set(seed=71):
     lay = paint_fur(cv, base, tip, root, length, (fx, fy), density=1.9, seed=seed, shade=sh,
                     width=(2, 3), fuzz=0.3, jitter=8, clump=8, droop=0.06)
     img = finish(cv, lay)
-    # nose & mouth
-    img = paint_skin(img, cv, (0, -108.6), (3.9, 2.9), 0, '#f2bdb4', '#c98580', soft=0.35, gloss=0.3)
-    for sx_ in (-1, 1):
-        img = paint_skin(img, cv, (sx_ * 1.7, -108.0), (1.0, 0.7), sx_ * 25, '#6b3b38', '#8c524c', soft=0.5)
+    # mouth (the nose is the separate sprite nose_front)
+    front_nose()
     def mouth(d):
         d.line([cv.fpx(0, -106.0), cv.fpx(0, -102.6)], fill=(125, 85, 72, 170), width=2)
         d.line([cv.fpx(-3.6, -101.2), cv.fpx(0, -102.6), cv.fpx(3.6, -101.2)], fill=(125, 85, 72, 150), width=2)
@@ -546,6 +560,7 @@ def preview_side():
     put('leg_hind', hp[0], hp[1], 'pivot')
     put('leg_front', sp[0], sp[1], 'pivot')
     put('side_head', ox, oy)
+    put('nose_side', ox, oy)
     hx, hy = wp('side_head', 'ear')
     put('ear_side', hx, hy, 'pivot')
     bg.save(os.path.join(GAME, 'shots', 'dev_side_preview.png'))
@@ -601,6 +616,8 @@ def preview_front(cheek=1.0, name='dev_front_preview.png', head='front_head'):
         fx, fy = wp(bm, 'footR' if side > 0 else 'footL')
         put(fi, fm, fx, fy, 'pivot', flip=side < 0)
     put(hi, hm, ox, oy)
+    ni, nm_ = load('nose_front')
+    put(ni, nm_, ox, oy)
     ci, cm = load('cheek_front')
     for side in (-1, 1):
         cx, cy = wp(hm, 'cheekR' if side > 0 else 'cheekL')
