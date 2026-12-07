@@ -477,6 +477,30 @@ def tissue_heap(g, outline_sdf, zfun, seed, rmin, rmax, dens, hole=None, crinkle
     return np.concatenate([np.clip(out, 0, 1), a[..., None]], -1), h
 
 
+def fibre_fuzz(g, outline, seed, density=0.3, length=10, width=0.7, band=14, cols=None, alpha=0.8):
+    """white tissue fibres along the silhouette (and hole rims) of an outline sdf."""
+    gy, gx = np.gradient(outline)
+    l = np.sqrt(gx * gx + gy * gy) + 1e-9
+    ox, oy = gx / l, gy / l
+    bandsdf = np.maximum(outline, -(outline + band))
+    cols = cols if cols is not None else [C3("#ffffff"), C3("#f7f4ee"), C3("#efe9df")]
+    rr = rng(seed + 1)
+    cidx = rr.integers(0, len(cols), outline.shape)
+    colarr = np.array(cols)[cidx]
+
+    def col(C):
+        return colarr * (0.92 + 0.08 * smoothstep(-band, 0, outline))[..., None]
+
+    def flow(X, Y):
+        return ox + 0.3 * noise(X.shape, 4 * g.s, seed + 2), oy - 0.1
+
+    fur, C = fur_part(g, bandsdf, col, flow, density=density, length=length, width=width,
+                      round_r=4, seed=seed, clump=0.6, edge_out=0.0, curl=0.5, guard=0.0,
+                      alpha=alpha, tip_light=0.0, undercoat_shrink=50,
+                      light=dict(amb=0.98, kd=0.08, rim_k=0.0, bounce=0.0), passes=(1.0,))
+    return fur
+
+
 def nest_dome():
     """white fluffy dome of crumpled tissue with an entrance hole.
     frame: base centre at (0,0), dome ~420 wide, ~250 high."""
@@ -499,46 +523,12 @@ def nest_dome():
         return z
 
     rgba, h = tissue_heap(g, dome, zf, 81, 14, 30, 4.5, hole=hole)
+    fz = fibre_fuzz(g, smax(dome, -hole, 4), 88, density=0.10, length=9, width=0.75, band=5, alpha=0.6)
+    rgba = over(rgba, fz)
     # darken toward the base and inside the hole rim
     Xs, Ys = g.X, g.Y
     sh = (1 - 0.20 * smoothstep(-40, 10, Ys)) * (1 - 0.35 * smoothstep(22, 0, hole))
     rgba[..., :3] *= sh[..., None]
-    # a few torn strips draped over the surface for a shredded look
-    s = rgba_to_surface(rgba)
-    c = cairo.Context(s)
-    c.translate(g.ox, g.oy)
-    c.scale(sc, sc)
-    rr = rng(83)
-    for i in range(22):
-        a = rr.uniform(math.pi * 1.02, math.pi * 1.98)
-        rad = rr.uniform(0.55, 1.02)
-        x = math.cos(a) * A * rad
-        y = YC + math.sin(a) * B * rad * 0.98
-        if math.hypot((x - hole_c[0]) / 72, (y - hole_c[1]) / 62) < 1:
-            continue
-        L = rr.uniform(22, 40)
-        wd = rr.uniform(8, 13)
-        t = a + math.pi / 2 + rr.uniform(-0.6, 0.6)
-        c.save()
-        c.translate(x, y)
-        c.rotate(t)
-        c.new_path()
-        c.move_to(-L / 2, -wd / 2)
-        c.curve_to(-L / 6, -wd / 2 - 3, L / 6, -wd / 2 + 3, L / 2, -wd / 2)
-        c.line_to(L / 2 + 1, wd / 2)
-        c.curve_to(L / 6, wd / 2 + 3, -L / 6, wd / 2 - 3, -L / 2, wd / 2)
-        c.close_path()
-        gg = cairo.LinearGradient(0, -wd / 2, 0, wd / 2)
-        gg.add_color_stop_rgba(0, 1, 1, 1, 0.92)
-        gg.add_color_stop_rgba(1, 0.88, 0.88, 0.90, 0.92)
-        c.set_source(gg)
-        c.fill_preserve()
-        c.set_source_rgba(0.78, 0.78, 0.8, 0.3)
-        c.set_line_width(0.5)
-        c.stroke()
-        c.restore()
-    s.flush()
-    rgba = surface_to_rgba(s)
     x, y, ww, hh = trim_save(rgba, os.path.join(OUT, "nest_dome.png"))
     MAN["nest_dome"] = dict(x=(x - g.ox) / sc, y=(y - g.oy) / sc, w=ww / sc, h=hh / sc,
                             hole=list(hole_c), holeR=[66, 56])
@@ -560,22 +550,53 @@ def nest_dome():
 
 
 def nest_flat():
-    """sparse low pile of paper bits: the nest before the change."""
+    """sparse low layer of torn tissue and paper bits: the nest before the change."""
     sc = 1.5
-    x0, y0, x1, y1 = -175, -70, 175, 22
+    x0, y0, x1, y1 = -180, -70, 180, 24
     g = Grid(int((x1 - x0) * sc), int((y1 - y0) * sc), -x0 * sc, -y0 * sc, sc)
     X, Y = g.X, g.Y
-    outline = sd_ellipse(X, Y, 0, -4, 160, 30)
-    outline = smin(outline, sd_ellipse(X, Y, -20, -18, 90, 30), 20)
+    outline = sd_ellipse(X, Y, 0, -2, 150, 22) + noise(X.shape, 10 * sc, 92) * 8
+    outline = smin(outline, sd_ellipse(X, Y, -18, -12, 80, 22) + noise(X.shape, 8 * sc, 93) * 6, 16)
     outline = smax(outline, Y - 12, 6)
 
     def zf(x, y):
-        k = 1 - (x / 160) ** 2 - ((y + 4) / 40) ** 2
-        return 22 * math.sqrt(max(k, 0))
+        k = 1 - (x / 150) ** 2 - ((y + 2) / 34) ** 2
+        return 14 * math.sqrt(max(k, 0))
 
-    cols = np.array([C3("#f6f1e8"), C3("#efe6d6"), C3("#fbfaf6"), C3("#ffffff"), C3("#f3ede3")])
-    rgba, h = tissue_heap(g, outline, zf, 91, 9, 18, 1.5, cols=cols, crinkle=0.9)
-    rgba[..., :3] *= (1 - 0.18 * smoothstep(-20, 10, Y))[..., None]
+    cols = np.array([C3("#ffffff"), C3("#f8f5ef"), C3("#f1ebe1"), C3("#fbfaf6"), C3("#e9e0d0")])
+    rgba, h = tissue_heap(g, outline, zf, 91, 6, 13, 1.3, cols=cols, crinkle=0.7)
+    fz = fibre_fuzz(g, outline, 95, density=0.10, length=7, width=0.7, band=4, alpha=0.6)
+    rgba = over(rgba, fz)
+    # a few torn strips lying on top
+    s_ = rgba_to_surface(rgba)
+    c = cairo.Context(s_)
+    c.translate(g.ox, g.oy)
+    c.scale(sc, sc)
+    rr = rng(94)
+    for i in range(9):
+        x = rr.uniform(-120, 120)
+        y = rr.uniform(-20, 4)
+        L = rr.uniform(22, 38)
+        wd = rr.uniform(6, 10)
+        c.save()
+        c.translate(x, y)
+        c.rotate(rr.uniform(-0.5, 0.5))
+        c.scale(1, 0.55)
+        c.new_path()
+        c.move_to(-L / 2, -wd / 2)
+        c.curve_to(-L / 6, -wd / 2 - 3, L / 6, -wd / 2 + 3, L / 2, -wd / 2)
+        c.line_to(L / 2 + 1, wd / 2)
+        c.curve_to(L / 6, wd / 2 + 3, -L / 6, wd / 2 - 3, -L / 2, wd / 2)
+        c.close_path()
+        gg = cairo.LinearGradient(0, -wd / 2, 0, wd / 2)
+        gg.add_color_stop_rgba(0, 1, 1, 1, 0.8)
+        gg.add_color_stop_rgba(1, 0.9, 0.9, 0.9, 0.8)
+        c.set_source(gg)
+        c.fill()
+        c.restore()
+    s_.flush()
+    rgba = surface_to_rgba(s_)
+    rgba[..., :3] *= (1 - 0.15 * smoothstep(-16, 12, Y))[..., None]
     x, y, ww, hh = trim_save(rgba, os.path.join(OUT, "nest_flat.png"))
     MAN["nest_flat"] = dict(x=(x - g.ox) / sc, y=(y - g.oy) / sc, w=ww / sc, h=hh / sc)
 
@@ -678,12 +699,16 @@ def water_bottle():
     x0, y0, x1, y1 = -70, -330, 80, 12
     W, H = int((x1 - x0) * sc), int((y1 - y0) * sc)
     s, c = ctx_for(W, H, sc, x0, y0)
-    bx0, bx1, by0, by1 = -38, 38, -300, -98
+    bx0, bx1, by0, by1 = -50, 50, -276, -98
     # wire hanger
     c.set_source_rgba(0.75, 0.77, 0.8, 1)
-    c.set_line_width(2.2)
-    c.move_to(-26, -200)
-    c.curve_to(-26, -330, 26, -330, 26, -200)
+    c.set_line_width(2.4)
+    c.move_to(-34, -190)
+    c.curve_to(-34, -326, 34, -326, 34, -190)
+    c.stroke()
+    c.set_line_width(3)
+    c.move_to(-52, -190)
+    c.line_to(52, -190)
     c.stroke()
     # bottle body (clear plastic) rounded top
     def body_path(inset=0.0):
@@ -703,7 +728,7 @@ def water_bottle():
     body_path()
     c.fill()
     # water
-    wy = -250
+    wy = -236
     c.save()
     body_path(3)
     c.clip()
@@ -735,7 +760,7 @@ def water_bottle():
     c.set_source_rgba(0.35, 0.55, 0.7, 0.5)
     c.set_line_width(1.0)
     for i in range(5):
-        y = -260 + i * 30
+        y = -240 + i * 28
         c.move_to(bx1 - 16, y)
         c.line_to(bx1 - 6, y)
         c.stroke()
@@ -745,10 +770,10 @@ def water_bottle():
     g.add_color_stop_rgb(0.3, *C3("#a9d2f2"))
     g.add_color_stop_rgb(1, *C3("#3f74a8"))
     c.set_source(g)
-    c.rectangle(-27, -100, 54, 26)
+    c.rectangle(-30, -100, 60, 26)
     c.fill()
     c.set_source_rgba(0.2, 0.4, 0.6, 0.35)
-    for x in range(-24, 26, 5):
+    for x in range(-27, 29, 5):
         c.rectangle(x, -98, 1.4, 22)
         c.fill()
     # metal spout: down then bending forward

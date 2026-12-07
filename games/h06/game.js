@@ -38,7 +38,8 @@
   // ------------------------------------------------------------ view
   let dpr = 1;
   let VIEW = new DOMMatrix();
-  const view = { s: 1, ox: 0, oy: 0, vx0: 0, vy0: 0, vw: W, vh: H, portrait: false };
+  const PORTRAIT_W = 1000;
+  const view = { s: 1, ox: 0, oy: 0, vx0: 0, vy0: 0, vw: W, vh: H, portrait: false, camX: NEST.x };
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = window.innerWidth, ch = window.innerHeight;
@@ -46,15 +47,26 @@
     cv.height = Math.round(ch * dpr);
     cv.style.width = cw + 'px';
     cv.style.height = ch + 'px';
-    const s = Math.min(cw / W, ch / H) * dpr;
-    view.s = s;
-    view.ox = (cv.width - W * s) / 2;
-    view.oy = (cv.height - H * s) / 2;
+    view.portrait = ch > cw * 1.05;
+    // portrait phones: show ~1000 units of the cage and follow the hamster
+    view.s = view.portrait ? Math.min(cw / PORTRAIT_W, ch / H) * dpr : Math.min(cw / W, ch / H) * dpr;
+    applyCam();
+  }
+  function applyCam() {
+    const s = view.s;
+    if (view.portrait) {
+      const half = cv.width / s / 2;
+      view.camX = clamp(view.camX, Math.min(W / 2, half), Math.max(W / 2, W - half));
+      view.ox = cv.width / 2 - view.camX * s;
+      view.oy = cv.height / 2 - 600 * s;
+    } else {
+      view.ox = (cv.width - W * s) / 2;
+      view.oy = (cv.height - H * s) / 2;
+    }
     view.vx0 = -view.ox / s;
     view.vy0 = -view.oy / s;
     view.vw = cv.width / s;
     view.vh = cv.height / s;
-    view.portrait = ch > cw * 1.05;
   }
   window.addEventListener('resize', resize);
   resize();
@@ -369,7 +381,10 @@
       if (front !== isFront && p.type !== 'bubble') continue;
       if (p.type === 'bubble') continue;
       const k = depthK(clamp(p.floor || p.y, 600, 760)) * PROP;
-      if (p.type === 'shred' || p.type === 'fly') {
+      if (p.type === 'fly' && p.seed) {
+        setT(g, new DOMMatrix().translate(p.x, p.y).rotate(p.rot * DEG).scale(k * 0.9));
+        g.drawImage(IMG.seed, -11, -6, 22, 12);
+      } else if (p.type === 'shred' || p.type === 'fly') {
         const im = IMG['shred' + p.sp], m = MS['shred' + p.sp];
         setT(g, new DOMMatrix().translate(p.x, p.y).rotate(p.rot * DEG).scale(p.s * k));
         g.globalAlpha = p.type === 'shred' ? clamp((p.life - p.t) * 3, 0, 1) : 1;
@@ -413,7 +428,7 @@
       // released by the finger at screen point px,py
       const tx = clamp(px, GROUND.x0 + 30, GROUND.x1 - 20);
       const ty = clamp(py > 690 ? py : lerp(700, 742, Math.random()), 700, 742);
-      if (px > TANK.x1 - 10) { this.launch(px, py, rand(980, 1180), rand(712, 740)); return; }
+      if (px > TANK.x1 - 10) { this.launch(px, py, rand(760, 1010), rand(712, 740)); return; }
       this.state = 'fall'; this.x = tx; this.y = ty; this.z = Math.max(0, ty - py); this.vz = 0;
     }
     update(dt) {
@@ -512,7 +527,7 @@
       this.earTw = 0; this.earTwT = 3; this.hopY = 0; this.hopV = 0;
       this.paw = 'walk'; this.pawPh = 0; this.idleT = 0; this.microT = 0; this.micro = { lean: 0, head: 0 };
       this.inNest = false; this.pet = 0; this.stack = []; this.reactCool = 0; this.lookAt = null;
-      this.M = {}; this.firstLoad = true; this.deliveries = 0; this.stepT = 0; this.drinkCount = 0;
+      this.M = {}; this.firstLoad = true; this.task = 'sleep'; this.deliveries = 0; this.stepT = 0; this.drinkCount = 0;
       this.stack.push(this.startSleep());
     }
     // --------------------------------------------- pose helpers
@@ -555,7 +570,9 @@
         if ((s > 0 && this.fx > fxT) || (s < 0 && this.fx < fxT)) this.fx = fxT;
       }
       // head turn (side <-> front)
-      const wantF = this.wantFront || Math.abs(this.fx) < 0.55;
+      if (this.glanceT > 0) this.glanceT -= dt;
+      this.petGlow = Math.max(0, (this.petGlow || 0) - dt * 1.5);
+      const wantF = this.wantFront || (this.glanceT > 0 && this.p.pawUp < 0.5) || Math.abs(this.fx) < 0.55;
       if (wantF !== this.front && this.turnT >= 1) { this.turnT = 0; this.turnFront = wantF; }
       if (this.turnT < 1) {
         this.turnT = Math.min(1, this.turnT + dt * 7);
@@ -678,12 +695,16 @@
       const m = (this.paw === 'glass' ? M.body : M.head).translate(pos[0], pos[1]).rotate((this.paw === 'glass' ? -1.9 : -1.25) * DEG);
       const name = far ? 'paw_far' : 'paw_near';
       const pv = MH[name].pivot;
+      if (!far && this.heldSeed && this.paw === 'hold') {
+        setT(g, M.head.translate(-160, -62).rotate(-70));
+        g.drawImage(IMG.seed, -11, -6, 22, 12);
+      }
       setT(g, m.translate(-pv[0], -pv[1]));
       this.part(g, name, far ? 0.9 : 1);
     }
     eyeState() {
       const p = this.p;
-      let lid = p.eyeLid;
+      let lid = Math.max(p.eyeLid, Math.min(1, this.petGlow || 0) * 0.55);
       if (this.blink > 0) lid = Math.max(lid, this.blink > 0.15 || this.blink < 0.06 ? 0.55 : 1);
       if (lid > 0.75) return 'closed';
       if (lid > 0.3) return 'half';
@@ -814,7 +835,8 @@
         const turning = Math.abs(this.fx + this.dir) > 0.3;
         if (turning) { this.moving = false; continue; }
         const heavy = this.pouch > 1.05 ? 0.55 : this.pouch > 0.5 ? 0.8 : 1;
-        const sp = speed * heavy * (opts.slowEnd && d < 60 ? 0.6 : 1);
+        const hurry = !world.gimmick && world.t > 40 ? 1.4 : 1;
+        const sp = speed * heavy * hurry * (opts.slowEnd && d < 60 ? 0.6 : 1);
         this.speedNow = sp;
         const st = Math.min(d, sp * dt);
         this.x += (dx / d) * st;
@@ -904,11 +926,13 @@
       return best;
     }
     decide() {
+      this.task = 'idle';
+      if (!world.gimmick && world.t > 48 && this.pouch > 0.2) { this.task = 'deliver'; return this.deliver(); }
       if (world.sleepy && this.pouch < 0.2 && !world.tissues.some((t) => t.state === 'floor')) return this.goSleep();
       const cap = world.gimmick ? 1.0 : 1.6;
       const t = this.nearestTissue();
-      if (t && this.pouch < cap - 0.05) return this.gather(t);
-      if (this.pouch > 0.05) return this.deliver();
+      if (t && this.pouch < cap - 0.05) { this.task = 'gather'; return this.gather(t); }
+      if (this.pouch > 0.05) { this.task = 'deliver'; return this.deliver(); }
       const s = this.nearestSeed();
       if (s && Math.random() < 0.7) return this.collectSeed(s);
       const opts = [
@@ -961,7 +985,7 @@
         yield* wait(0.18);
         this.set({ headY: -5 });
         SFX.drink(this.x);
-        world.parts.push({ type: 'bubble', x: BOTTLE.x + rand(-8, 8), y: BOTTLE.y - 105, top: BOTTLE.y - 222, t: 0, ph: rand(0, 6), r: rand(2, 4.5) });
+        world.parts.push({ type: 'bubble', x: BOTTLE.x + rand(-14, 14), y: BOTTLE.y - 105, top: BOTTLE.y - 208, t: 0, ph: rand(0, 6), r: rand(2, 4.5) });
         yield* wait(0.2);
       }
       this.set({ lift: 0, headRot: 0, headY: 0 });
@@ -1033,7 +1057,8 @@
       yield* this.turnTo(dir);
       yield* this.sniffAround(0.6);
       const cap = world.gimmick ? 1.0 : 1.62;
-      const step = world.gimmick ? 0.34 : 0.33;
+      let step = world.gimmick ? 0.34 : 0.33;
+      if (!world.gimmick && world.t > 44) step = 0.55;
       while (alive() && this.pouch < cap - 0.02) {
         if (Math.abs(this.x - approachX()) > 30) { yield* this.walkTo(approachX(), t.y + 3, 120, { check: alive }); yield* this.turnTo(this.x < t.x ? 1 : -1); }
         // bite + tug
@@ -1096,8 +1121,9 @@
             emit = first ? 0.03 : 0.05;
             const m = this.mouthWorld();
             const sp = nest.surfacePoint();
+            const seedy = this.cargo.includes('seed') && Math.random() < 0.3;
             flyShred(m.x, m.y, sp.x, sp.y, rand(0.35, 0.6), {
-              arc: rand(30, 90), s: rand(0.6, 0.95),
+              arc: rand(30, 90), s: rand(0.6, 0.95), seed: seedy,
               onLand: (p) => { nest.receive(1); if (nest.stage === 'dome' && Math.random() < 0.35) nest.addLoose(sp.lx, sp.ly); },
             });
           }
@@ -1194,6 +1220,7 @@
       }
       yield* this.groom();
       this.set({ sleep: 1, eyeLid: 1, earFold: 1, sniff: 0, lift: 0, headRot: 0 });
+      this.wakeTaps = 0;
       while (world.sleepy && !this.woken) yield;
       this.woken = false;
       yield* this.wakeUp();
@@ -1218,7 +1245,12 @@
         if (!world.sleepy || this.inNest) { /* handled by sleeping loop */ }
         return;
       }
-      if (this.reactCool > 0) { this.set({ headRot: rand(-0.15, 0.15) }); this.earTw = rand(-1.5, 1.5); return; }
+      const busy = !world.gimmick && (world.t > 20 || this.task === 'deliver' || this.task === 'gather');
+      if (this.reactCool > 0 || busy) {
+        this.earTw = rand(-1.5, 1.5);
+        if (busy && this.reactCool <= 0) { SFX.squeak(this.x); this.reactCool = 0.9; this.glanceT = 0.7; }
+        return;
+      }
       this.reactCool = 1.2;
       SFX.squeak(this.x);
       this.interrupt(this.reactTap());
@@ -1247,7 +1279,7 @@
       if (this.p.sleep > 0.5 || this.reactCool > 0) return;
       const dx = x - this.x;
       this.earTw = Math.sign(dx) * 1.2;
-      if (this.stack.length === 1 && !this.inNest && this.p.pawUp < 0.5 && Math.random() < 0.55) {
+      if (this.stack.length === 1 && this.task === 'idle' && !this.inNest && this.p.pawUp < 0.5 && Math.random() < 0.55) {
         this.reactCool = 0.8;
         if (y > 560 && Math.abs(dx) < 700) this.run(this.toGlass(clamp(x, GROUND.x0 + 60, GROUND.x1 - 60)));
         else this.interrupt(this.glance(Math.sign(dx)));
@@ -1434,7 +1466,7 @@
     if (heldAt) { t.state = 'held'; t.x = heldAt.x; t.y = heldAt.y; t.z = 0; }
     else {
       // land somewhere in the middle of the cage, away from the nest
-      const tx = rand(620, 1220), ty = rand(708, 742);
+      const tx = rand(560, 1010), ty = rand(708, 742);
       t.launch(s.x, s.y - 40, tx, ty);
     }
     return t;
@@ -1485,7 +1517,9 @@
       if (ham.hit(p.x, p.y)) {
         const wasPet = ham.pet > 0;
         ham.pet = 0.6;
-        if (!wasPet && ham.p.sleep < 0.5) ham.interrupt(ham.petted());
+        const busy = !world.gimmick || ham.task !== 'idle';
+        ham.petGlow = 1;
+        if (!wasPet && ham.p.sleep < 0.5 && !busy) ham.interrupt(ham.petted());
         if (Math.random() < 0.08) nz({ dur: 0.12, f: 2500, q: 0.6, g: 0.03 });
       }
     }
@@ -1521,7 +1555,7 @@
         }
         break;
       case 'bottle':
-        if (tap) { for (let i = 0; i < 5; i++) world.parts.push({ type: 'bubble', x: BOTTLE.x + rand(-12, 12), y: BOTTLE.y - 105 - i * 6, top: BOTTLE.y - 222, t: 0, ph: rand(0, 6), r: rand(2, 4.5) }); SFX.drink(BOTTLE.x); if (ham.stack.length === 1 && ham.pouch < 0.1 && ham.p.sleep < 0.5 && !ham.inNest) ham.run(ham.drink()); }
+        if (tap) { for (let i = 0; i < 5; i++) world.parts.push({ type: 'bubble', x: BOTTLE.x + rand(-12, 12), y: BOTTLE.y - 105 - i * 6, top: BOTTLE.y - 208, t: 0, ph: rand(0, 6), r: rand(2, 4.5) }); SFX.drink(BOTTLE.x); if (ham.stack.length === 1 && ham.task === 'idle' && ham.pouch < 0.1 && ham.p.sleep < 0.5 && !ham.inNest) ham.run(ham.drink()); }
         break;
       case 'bg':
         if (tap) {
@@ -1564,8 +1598,21 @@
     world.night = ds.night; world.warm = ds.warm;
     // daytime nap (after the first big change has happened)
     world.sleepy = world.gimmick && world.t > 120 && ds.c > 214 && ds.c < 252;
+    if (!world.gimmick && world.t > 46 && ham.pouch < 0.2 && !world.tissues.some((t) => t.state !== 'held') && !world.autoPopT) {
+      world.autoPopT = world.t; box.wig = 1; popTissue(null);
+    }
     ham.update(dt);
     nest.update(dt);
+    if (view.portrait) {
+      // follow the hamster (or the hint) while no finger is on the screen
+      if (!pointers.size) {
+        let fx = hint.t >= 0 && hint.target ? hint.target.x : ham.x;
+        // keep the nest in view around the big moment
+        if (world.gimmick && world.t - world.gimmickT < 10) fx = Math.min(fx, NEST.x + 260);
+        view.camX += (fx - view.camX) * Math.min(1, dt * 1.4);
+      }
+      applyCam();
+    }
     for (const t of world.tissues) t.update(dt);
     for (const s of world.seeds) s.update(dt);
     updateParts(dt);
@@ -1666,7 +1713,7 @@
     const x0 = view.vx0, y0 = view.vy0, w = view.vw, h = view.vh;
     const n = world.night, wm = world.warm;
     // multiply tint
-    const r = lerp(1, 0.46, n) * lerp(1, 1.0, wm), gg = lerp(1, 0.5, n) * lerp(1, 0.86, wm), b = lerp(1, 0.74, n) * lerp(1, 0.72, wm);
+    const r = lerp(1, 0.56, n) * lerp(1, 1.0, wm), gg = lerp(1, 0.58, n) * lerp(1, 0.88, wm), b = lerp(1, 0.80, n) * lerp(1, 0.76, wm);
     if (n > 0.01 || wm > 0.01) {
       g.globalCompositeOperation = 'multiply';
       g.fillStyle = `rgb(${(r * 255) | 0},${(gg * 255) | 0},${(b * 255) | 0})`;
@@ -1677,7 +1724,7 @@
     if (n > 0.01) {
       g.globalCompositeOperation = 'screen';
       const gr = g.createRadialGradient(560, 380, 30, 560, 520, 900);
-      gr.addColorStop(0, `rgba(255,170,90,${0.32 * n})`);
+      gr.addColorStop(0, `rgba(255,175,100,${0.36 * n})`);
       gr.addColorStop(1, 'rgba(255,170,90,0)');
       g.fillStyle = gr; g.fillRect(x0, y0, w, h);
       g.globalCompositeOperation = 'source-over';
@@ -1702,7 +1749,7 @@
   }
   function drawRotateIcon(g) {
     setT(g, new DOMMatrix());
-    const cx = 800, cy = Math.max(120, view.vy0 + 120);
+    const cx = view.portrait ? view.vx0 + view.vw / 2 : 800, cy = Math.max(120, view.vy0 + 120);
     const a = Math.sin(world.t * 2) * 0.6 - 0.6;
     g.save(); g.translate(cx, cy); g.rotate(a);
     g.fillStyle = 'rgba(255,255,255,0.85)'; g.strokeStyle = 'rgba(110,90,80,0.8)'; g.lineWidth = 6;
