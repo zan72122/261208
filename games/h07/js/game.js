@@ -8,6 +8,8 @@
   const canvas = document.getElementById('game');
   const G = (H7.G = {});
   let R, atlasTex, FR, bgTex, vigTex, frontTex;
+  let LIT, LFR; // 前足・鼻の法線マップつき素材
+  const DET = H7.DETAIL;
   let W = 0,
     H = 0,
     DPR = 1;
@@ -236,6 +238,10 @@
     head: null,
     nextSniff: 2,
     nextEar: 3,
+    crackS: new U.Spring(0, 520, 15), // 殻を割った瞬間の口元・ほおのぴくっ
+    whiskF: new U.Spring(0, 150, 7), // ひげが前へ倒れる
+    wet: 0.5, // 目のうるおい（まばたき直後に高い）
+    fing: [0, 1].map(() => ({ curl: [0.5, 0.5, 0.5, 0.5], tw: [0, 0, 0, 0], nextTw: 1 + Math.random() * 2, spin: 0, groom: 0, sway: new U.Spring(0, 260, 14), eu: [1, 0], euSign: 0, prevW: null })),
   };
   const T = {}; // 行動が毎フレーム書き込む目標値
 
@@ -250,7 +256,7 @@
     return q;
   }
   function headPt(p) {
-    return U.xform(RIG.head, M.cheekDeform(p, RIG.cheekL.x, RIG.cheekR.x, RIG.jaw));
+    return U.xform(RIG.head, M.cheekDeform(p, RIG.cheekL.x, RIG.cheekR.x, RIG.jaw, RIG.crackS.x));
   }
   function mouthPos() {
     return headPt(M.MOUTH);
@@ -266,7 +272,7 @@
     const m = mouthPos();
     const sd = i === 0 ? -1 : 1;
     const e = extra || [0, 0, 0];
-    return [m[0] + sd * 44 + e[0], m[1] + 182 + e[1], m[2] - 18 + e[2]];
+    return [m[0] + sd * 33 + e[0], m[1] + 158 + e[1], m[2] - 18 + e[2]];
   }
 
   // ---------------- 行動 ----------------
@@ -694,6 +700,47 @@
     return Act.look(2.5);
   }
 
+  function updateFingers(dt) {
+    const act = G.action ? G.action.name : '';
+    const spinning = act === 'shell' && G.held && G.held.type === 'seed';
+    for (let i = 0; i < 2; i++) {
+      const F = RIG.fing[i];
+      const w = (i ? RIG.wR : RIG.wL).x;
+      const ev = RIG.hd[i];
+      // 横方向（内側＝種の側）。向きが急に裏返らないようにする
+      const cand = [ev[1], -ev[0]];
+      const inward = i ? -1 : 1;
+      if (!F.euSign) F.euSign = cand[0] * inward >= 0 ? 1 : -1;
+      if (cand[0] * inward * F.euSign < -0.3) F.euSign = -F.euSign;
+      F.eu = [cand[0] * F.euSign, cand[1] * F.euSign];
+      const g = i ? RIG.gripR.x : RIG.gripL.x;
+      F.spin += ((spinning ? 1 : 0) - F.spin) * Math.min(1, dt * 8);
+      F.groom += ((act === 'groom' ? 1 : 0) - F.groom) * Math.min(1, dt * 6);
+      F.nextTw -= dt;
+      if (F.nextTw <= 0) {
+        F.nextTw = 0.7 + Math.random() * 2.8;
+        F.tw[Math.floor(Math.random() * 4)] += (Math.random() - 0.4) * 0.45;
+      }
+      const ph = G.held ? G.held.spin * 2.2 : G.t * 6;
+      let vel = 0;
+      for (let j = 0; j < 4; j++) {
+        let c = 0.05 + 0.3 * g + 0.035 * j * g;
+        c += F.spin * 0.17 * Math.sin(ph - j * 0.95 + i * Math.PI);
+        c += F.groom * 0.22 * Math.sin(G.t * 15 - j * 0.8 + i * 2);
+        c += F.tw[j];
+        F.tw[j] *= Math.exp(-dt * 5);
+        vel += ((c - F.curl[j]) / Math.max(dt, 1e-3)) * (j - 1.5 >= 0 ? 1 : 0.7);
+        F.curl[j] = c;
+      }
+      // 手首の動きも毛を揺らす（動きと逆へなびく）
+      let wv = 0;
+      if (F.prevW) wv = ((w[0] - F.prevW[0]) * F.eu[0] + (w[1] - F.prevW[1]) * F.eu[1]) / Math.max(dt, 1e-3);
+      F.prevW = [w[0], w[1]];
+      F.sway.t = U.clamp(vel * 0.045 - wv * 0.004, -1, 1);
+      F.sway.step(dt);
+    }
+  }
+
   // ---------------- 出来事 ----------------
   function heldPose() {
     // 両手の位置から持っている物の位置と向きを決める
@@ -703,11 +750,17 @@
       d1 = RIG.hd[1];
     const d = U.norm([d0[0] + d1[0], d0[1] + d1[1], 0]);
     const mid = U.mul(U.add(w0, w1), 0.5);
-    return { pos: [mid[0] + d[0] * 82, mid[1] + d[1] * 82, mid[2]], dir: d };
+    return { pos: [mid[0] + d[0] * 96, mid[1] + d[1] * 96, mid[2]], dir: d };
   }
   function crack() {
     const hp = heldPose();
     SND.crack(0);
+    // 割った瞬間：口元とほおがぴくっ、ひげが前へ倒れる、指がきゅっと締まる
+    RIG.crackS.v += 26;
+    RIG.whiskF.v += 7.5;
+    RIG.cheekL.v += 1.1;
+    RIG.cheekR.v += 1.1;
+    for (const F of RIG.fing) for (let j = 0; j < 4; j++) F.tw[j] += 0.12;
     for (let k = 0; k < 2; k++) {
       const it = makeItem('shell', 0, 1.2);
       it.fr = (k === 0 ? 'shellIn' : 'shellOut') + Math.floor(Math.random() * 3);
@@ -842,7 +895,9 @@
       RIG.blinkT -= dt;
       const p = 1 - RIG.blinkT / 0.17;
       RIG.blink = p < 0.4 ? p / 0.4 : 1 - (p - 0.4) / 0.6;
+      if (p > 0.4) RIG.wet = 1; // まばたきで涙の膜が新しくなる
     } else RIG.blink = 0;
+    RIG.wet += (0.3 - RIG.wet) * Math.min(1, dt * 0.45);
 
     // 鼻ひくひく・ひげ
     RIG.nextSniff -= dt;
@@ -873,7 +928,11 @@
     // あご（かじる動き）
     const nibbleTarget = T.nibble;
     RIG.nibbling += (nibbleTarget - RIG.nibbling) * Math.min(1, dt * 12);
-    RIG.jaw = RIG.nibbling * (0.5 + 0.5 * Math.sin(G.t * Math.PI * 2 * 7.5)) + RIG.mouthBig.x * 1.6;
+    RIG.crackS.t = 0;
+    RIG.crackS.step(dt);
+    RIG.whiskF.t = 0;
+    RIG.whiskF.step(dt);
+    RIG.jaw = RIG.nibbling * (0.5 + 0.5 * Math.sin(G.t * Math.PI * 2 * 7.5)) + RIG.mouthBig.x * 1.6 + Math.max(0, RIG.crackS.x) * 0.5;
 
     // 頭の行列
     const bob = RIG.breath * 1.6;
@@ -920,6 +979,9 @@
       const k = 1 - Math.exp(-dt * 12);
       RIG.hd[i] = U.norm([U.lerp(RIG.hd[i][0], tg[0], k), U.lerp(RIG.hd[i][1], tg[1], k), 0]);
     }
+
+    // 指の動き（種を回す・顔を洗う・ときどきぴくっ）と、それにつれて揺れる手の毛
+    updateFingers(dt);
 
     // 指でなでる
     G.touchAmt.t = G.drag && G.drag.stroke ? 1 : 0;
@@ -1036,27 +1098,74 @@
     }
   }
 
-  function drawHand(i, grip) {
-    const w = i ? RIG.wR.x : RIG.wL.x;
-    const d = RIG.hd[i];
+  // 前足：手のひら（肉球）＋4本の指（3つの節）＋爪。法線マップで光を当てる
+  const FINGER_U = [-15, -5, 5, 15],
+    FINGER_K = [0.86, 1.0, 0.98, 0.82],
+    JOINT = [0.5, 0.78, 0.62];
+  function drawPaw(i) {
+    const w = (i ? RIG.wR : RIG.wL).x;
+    const ev = RIG.hd[i];
+    const F = RIG.fing[i];
+    const eu = F.eu;
     const s = L.s;
-    const size = 190;
-    const cx = w[0] + d[0] * 66,
-      cy = w[1] + d[1] * 66;
-    const rot = Math.atan2(-d[0], d[1]);
-    const flip = i === 1;
-    const hw = (size / 2) * s;
-    const c = Math.cos(rot),
-      sn = Math.sin(rot);
-    const fx = flip ? -1 : 1;
-    // 手のかげ（毛の上に落ちる）
-    R.sprite(atlasTex, FR.soft, sx(cx + 8), sy(cy + 14), 34 * s, 0, 0, 40 * s, 0.25, DARK);
-    const ga = U.sstep(0.3, 0.7, grip);
-    const base = ga < 0.5 ? FR.handOpen : FR.handGrip;
-    const over = ga < 0.5 ? FR.handGrip : FR.handOpen;
-    const oa = ga < 0.5 ? ga * 2 : (1 - ga) * 2;
-    R.sprite(atlasTex, base, sx(cx), sy(cy), c * hw * fx, sn * hw * fx, -sn * hw, c * hw, 1);
-    if (oa > 0.01) R.sprite(atlasTex, over, sx(cx), sy(cy), c * hw * fx, sn * hw * fx, -sn * hw, c * hw, oa * 0.9);
+    const at = (u, v) => [w[0] + eu[0] * u + ev[0] * v, w[1] + eu[1] * u + ev[1] * v];
+    const dirOf = (ph) => {
+      const c = Math.cos(ph),
+        sn = Math.sin(ph);
+      return [ev[0] * c + eu[0] * sn, ev[1] * c + eu[1] * sn];
+    };
+    const perpOf = (ph) => {
+      const c = Math.cos(ph),
+        sn = Math.sin(ph);
+      return [eu[0] * c - ev[0] * sn, eu[1] * c - ev[1] * sn];
+    };
+    // 毛の上に落ちる手のかげ
+    const shc = at(2, 48);
+    R.sprite(atlasTex, FR.soft, sx(shc[0] + 7), sy(shc[1] + 12), 40 * s, 0, 0, 48 * s, 0.24, DARK);
+    // 手のひら
+    const B = DET.PALM;
+    const pc = at((B.u0 + B.u1) / 2, (B.v0 + B.v1) / 2);
+    const hu = ((B.u1 - B.u0) / 2) * s,
+      hv = ((B.v1 - B.v0) / 2) * s;
+    R.litSprite(LIT, LFR.palm, sx(pc[0]), sy(pc[1]), eu[0] * hu, eu[1] * hu, ev[0] * hv, ev[1] * hv, 1);
+    // 指（外側から順に）
+    const C = DET.CLAW;
+    for (let j = 0; j < 4; j++) {
+      const curl = F.curl[j];
+      let ph = (j - 1.5) * 0.12 * (1 - 0.6 * Math.min(1, Math.max(0, curl)));
+      let p = at(FINGER_U[j] * (1 - 0.1 * curl), 57 - Math.abs(j - 1.5) * 1.5);
+      const segs = [];
+      for (let k = 0; k < 3; k++) {
+        ph += curl * JOINT[k];
+        const L0 = DET.SEG[k].L;
+        const Lk = L0 * FINGER_K[j];
+        const d = dirOf(ph);
+        segs.push({ p0: p, d, pp: perpOf(ph), L0, Lk });
+        p = [p[0] + d[0] * Lk, p[1] + d[1] * Lk];
+      }
+      // 爪（指先の下から少し曲がって出る）
+      const last = segs[2];
+      const cph = ph + 0.22 + 0.3 * Math.max(0, curl);
+      const cd = dirOf(cph),
+        cp = perpOf(cph);
+      const cb = [p[0] - last.d[0] * 2.6, p[1] - last.d[1] * 2.6];
+      const cvm = (C.v0 + C.v1) / 2,
+        cum = (C.u0 + C.u1) / 2;
+      const ccx = cb[0] + cd[0] * cvm + cp[0] * cum,
+        ccy = cb[1] + cd[1] * cvm + cp[1] * cum;
+      const chu = ((C.u1 - C.u0) / 2) * s,
+        chv = ((C.v1 - C.v0) / 2) * s;
+      R.litSprite(LIT, LFR.claw, sx(ccx), sy(ccy), cp[0] * chu, cp[1] * chu, cd[0] * chv, cd[1] * chv, 1);
+      for (let k = 0; k < 3; k++) {
+        const sg = segs[k];
+        const kk = sg.Lk / sg.L0;
+        const cx = sg.p0[0] + sg.d[0] * (sg.Lk / 2),
+          cy = sg.p0[1] + sg.d[1] * (sg.Lk / 2);
+        const ha = 8 * s,
+          hb = ((sg.L0 + 8) / 2) * kk * s;
+        R.litSprite(LIT, LFR['seg' + k], sx(cx), sy(cy), sg.pp[0] * ha, sg.pp[1] * ha, sg.d[0] * hb, sg.d[1] * hb, 1);
+      }
+    }
   }
 
   function drawHeld() {
@@ -1143,7 +1252,7 @@
       squint: RIG.squint.x * 0.6,
       lid: [0.3, 0.255, 0.215],
       hl: [-0.3, -0.34],
-      wet: 0.5,
+      wet: RIG.wet,
     };
   }
 
@@ -1169,14 +1278,22 @@
     const U2 = R.uni;
     U2.head = RIG.head;
     U2.body = [RIG.leanX.x * 0.9, RIG.leanY.x * 0.9, RIG.breath, RIG.yaw.x * 0.25];
-    U2.cheek = [RIG.cheekL.x, RIG.cheekR.x, RIG.jaw, 0];
+    U2.cheek = [RIG.cheekL.x, RIG.cheekR.x, RIG.jaw, RIG.crackS.x];
+    for (let i = 0; i < 2; i++) {
+      const w = (i ? RIG.wR : RIG.wL).x,
+        ev = RIG.hd[i],
+        F = RIG.fing[i];
+      U2['paw' + i] = [w[0], w[1], ev[0], ev[1]];
+      U2['pawB' + i] = [F.eu[0], F.eu[1], w[2], F.sway.x];
+    }
     const S0 = G.rigS[0],
       S1 = G.rigS[1];
     U2.armS0 = S0;
     U2.armW0 = RIG.wL.x;
     U2.armS1 = S1;
     U2.armW1 = RIG.wR.x;
-    U2.whisk = [RIG.whisk, RIG.whisk, RIG.sniff.x * Math.sin(G.t * 40) * 0.2, 0];
+    const wf = RIG.whiskF.x;
+    U2.whisk = [RIG.whisk + wf * 0.9, RIG.whisk + wf * 0.9, RIG.sniff.x * Math.sin(G.t * 40) * 0.2, Math.max(0, wf) * 0.9];
     U2.light = [-0.42, -0.55, 0.72];
     R.view = [L.ox, L.oy, s];
     const ta = G.touchAmt.x;
@@ -1214,7 +1331,7 @@
       R.sprite(atlasTex, FR.mouth, sx(mp[0]), sy(mp[1]), cr * mw * 0.5, sr * mw * 0.5, -sr * mh * 0.5, cr * mh * 0.5, mouthA);
     };
     if (!mouthAtSeed) drawMouth();
-    R.sprite(atlasTex, FR.nose, ncx, ncy, (cr * nw) / 2, (sr * nw) / 2, (-sr * nh) / 2, (cr * nh) / 2, 1);
+    R.litSprite(LIT, LFR.nose, ncx, ncy, (cr * nw) / 2, (sr * nw) / 2, (-sr * nh) / 2, (cr * nh) / 2, 1);
     R.drawStrands('whiskers', { noTouch: true });
 
     // 手前の床材にうもれる
@@ -1240,8 +1357,9 @@
     R.drawStrands('shoulder');
     drawHeld();
     if (mouthAtSeed) drawMouth();
-    drawHand(0, RIG.gripL.x);
-    drawHand(1, RIG.gripR.x);
+    drawPaw(0);
+    drawPaw(1);
+    R.drawStrands('pawfur');
     if (G.drag && G.drag.seed) {
       const it = G.drag.seed;
       drawShadow(G.drag.x + 20, G.drag.y + 60, 80, 30, 0.2);
@@ -1493,6 +1611,9 @@
     atlasTex = R.texture(at.canvas, true);
     FR = at.frames;
     vigTex = R.texture(A.drawVignette(), false);
+    const det = DET.build();
+    LIT = { tex: R.texture(det.alb, true), nrm: R.texture(det.nrm, true, true), w: det.alb.width, h: det.alb.height };
+    LFR = det.frames;
     resetState();
     resize();
     for (let k = 0; k < 24; k++) {

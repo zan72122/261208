@@ -20,6 +20,10 @@ const path = require('path');
     out['asset_background_780x1688.png'] = bgP.toDataURL('image/png');
     const fb = A.drawFrontBedding(bgP, 780, 1688, { edgeY: 591 + 640 * 1.083, s: 1.083, horizon: 591 + 235 * 1.083 });
     if (fb) out['asset_front_bedding_780x1688.png'] = fb.toDataURL('image/png');
+    // 至近距離の細部（鼻・手のひら・指の節・爪）：色の画像と法線の画像（R,G=傾き、B=ぬれ具合）
+    const det = H7.DETAIL.build();
+    out['asset_detail_albedo.png'] = det.alb.toDataURL('image/png');
+    out['asset_detail_normal.png'] = det.nrm.toDataURL('image/png');
     return out;
   });
   for (const [name, url] of Object.entries(imgs)) {

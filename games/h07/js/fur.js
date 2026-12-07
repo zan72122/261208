@@ -30,7 +30,7 @@
   });
 
   // 頬袋の変形（シェーダ側と同一）
-  M.cheekDeform = function (p, aL, aR, jaw) {
+  M.cheekDeform = function (p, aL, aR, jaw, crack) {
     let q = [p[0], p[1], p[2]];
     const C = M.CHEEK;
     for (let i = 0; i < 2; i++) {
@@ -50,6 +50,20 @@
       q[1] += jaw * 13 * w;
       q[2] -= jaw * 4 * w;
     }
+    if (crack) {
+      const wm = Math.exp(-(p[0] * p[0]) / 4900 - ((p[1] - 135) * (p[1] - 135)) / 1600);
+      q[1] += crack * 6 * wm;
+      q[2] -= crack * 2 * wm;
+      for (const side of [-1, 1]) {
+        const dx = p[0] - side * 108,
+          dy = p[1] - 92,
+          dz = p[2] - 50;
+        const wmm = Math.exp(-(dx * dx + dy * dy + dz * dz) / 3400);
+        q[0] += side * crack * 7 * wmm;
+        q[1] += 0.25 * crack * 7 * wmm;
+        q[2] += 0.5 * crack * 7 * wmm;
+      }
+    }
     return q;
   };
 
@@ -65,7 +79,7 @@
     { c: [-118, 58, 12], r: [118, 108, 112], len: 25, lift: 0.26, dens: 0.125 },
     { c: [118, 58, 12], r: [118, 108, 112], len: 25, lift: 0.26, dens: 0.125 },
     { c: [0, 142, 64], r: [64, 40, 58], len: 12, lift: 0.28, dens: 0.16 },
-    { c: [0, 86, 108], r: [72, 62, 84], len: 10, lift: 0.22, dens: 0.17 },
+    { c: [0, 86, 108], r: [72, 62, 84], len: 10, lift: 0.22, dens: 0.2 },
   ];
   const BODY_E = [
     { c: [0, 360, -95], r: [242, 285, 190], len: 27, lift: 0.3, dens: 0.09 },
@@ -158,13 +172,16 @@
     const R = U.mulberry(7031);
     const strands = []; // 一時的にオブジェクトで保持
 
+    // 至近距離用：毛を細く、本数を多く
+    const FINE = 1.35,
+      THIN = 0.8;
     // ----- 頭 -----
     const noseIn = [0, 78, 140];
     const HEAD_GEN = HEAD_E.map((E, i) => ({ E, ei: i, pouch: 0 }));
     HEAD_GEN.push({ E: HEAD_E[1], ei: 1, pouch: 1 }, { E: HEAD_E[2], ei: 2, pouch: 1 });
     HEAD_GEN.forEach(({ E, ei, pouch }) => {
       const area = 4 * Math.PI * Math.pow((Math.pow(E.r[0] * E.r[1], 1.6) + Math.pow(E.r[0] * E.r[2], 1.6) + Math.pow(E.r[1] * E.r[2], 1.6)) / 3, 1 / 1.6);
-      const N = Math.floor(area * 0.675 * E.dens * (pouch ? 0.7 : 1));
+      const N = Math.floor(area * 0.675 * E.dens * FINE * (pouch ? 0.7 : 1));
       for (let k = 0; k < N; k++) {
         const z = -0.35 + R() * 1.35;
         const ph = R() * Math.PI * 2;
@@ -209,7 +226,8 @@
           len *= 1 - 0.25 * U.sstep(-20, 60, p[1]) * U.sstep(90, 20, Math.abs(p[0]));
         }
         if (pat.dNose < 60) len *= 0.55 + 0.45 * (pat.dNose / 60);
-        let width = 2.2 + R() * 0.7;
+        // 短い毛（鼻先・口元）は細く：至近距離で板のように見えないように
+        let width = (2.2 + R() * 0.7) * THIN * (0.68 + 0.32 * U.sstep(9, 20, len));
         const guard = R() < 0.09;
         if (guard) {
           len *= 1.45;
@@ -261,7 +279,7 @@
     // ----- 体 -----
     BODY_E.forEach((E, ei) => {
       const area = 4 * Math.PI * Math.pow((Math.pow(E.r[0] * E.r[1], 1.6) + Math.pow(E.r[0] * E.r[2], 1.6) + Math.pow(E.r[1] * E.r[2], 1.6)) / 3, 1 / 1.6);
-      const N = Math.floor(area * 0.675 * E.dens);
+      const N = Math.floor(area * 0.675 * E.dens * FINE);
       for (let k = 0; k < N; k++) {
         const z = -0.35 + R() * 1.35;
         const ph = R() * Math.PI * 2;
@@ -282,7 +300,7 @@
         const jit = (R() - 0.5) * 0.7;
         const f = U.norm([0.3 * Math.sign(p[0]) + jit, 1, -0.1]);
         let len = E.len * (0.8 + R() * 0.4) * (1 - 0.25 * U.sstep(330, 170, p[1]));
-        let width = 2.4 + R() * 0.8;
+        let width = (2.4 + R() * 0.8) * THIN;
         if (R() < 0.08) {
           len *= 1.4;
           width *= 0.65;
@@ -452,8 +470,86 @@
       }
     });
 
+    // ----- 前足の毛（手首のまわりと手のふち）：手首の座標系 (u:内側, v:指先方向) で持つ -----
+    for (let side = 0; side < 2; side++) {
+      const white = () => [1.06, 1.04, 1.0].map((c) => c * (0.93 + R() * 0.07));
+      const tip = () => [1.08, 1.07, 1.04].map((c) => c * (0.96 + R() * 0.04));
+      // 手首のまわり
+      for (let k = 0; k < 1300; k++) {
+        const uu0 = R() * 2 - 1;
+        // 手首のふち：まん中ほど腕に近く、横ほど手のひら側から生える（丸いふち）
+        const v = -16 + 9 * uu0 * uu0 + R() * 22;
+        const cw = 17 + 6 * U.sstep(-10, 12, v);
+        const uu = uu0 * cw;
+        const z = 7 * Math.sqrt(Math.max(0, 1 - uu0 * uu0));
+        // 腕側の毛は下（ひじ）へ流れて胸の毛にまぎれ、手のひら側の毛は指先へ
+        const down = U.sstep(-4, -14, v) * (0.6 + R() * 0.4);
+        strands.push({
+          batch: 'pawfur',
+          p: [uu, v, z],
+          dir: U.norm([uu0 * 0.7 + (R() - 0.5) * 0.5, 1 - 2.2 * down, 0.3]),
+          n: U.norm([uu0 * 0.7, -0.25, 0.7]),
+          len: (9 + 7 * U.sstep(14, -10, v)) * (0.7 + R() * 0.5),
+          width: 1.2 + R() * 0.5,
+          group: 6 + side,
+          bend: 0.05,
+          c0: white(),
+          c1: tip(),
+          band: 0,
+          ao: 1,
+          rnd: R(),
+          fade: U.sstep(-17, -6, v) * 0.8 + 0.2,
+          key: v + R(),
+        });
+      }
+      // 手のふちからはみ出す手の甲の毛
+      for (let k = 0; k < 600; k++) {
+        const v = 6 + R() * 52;
+        const sd = R() < 0.5 ? -1 : 1;
+        const rx = 16 + 9.5 * U.sstep(2, 50, v) - 2 * U.sstep(56, 68, v);
+        strands.push({
+          batch: 'pawfur',
+          p: [sd * rx * (0.9 + R() * 0.09), v, 2],
+          dir: U.norm([sd, 0.5 + R() * 0.3, 0.15]),
+          n: U.norm([sd * 0.8, 0, 0.6]),
+          len: 4 + R() * 5,
+          width: 1.1 + R() * 0.5,
+          group: 6 + side,
+          bend: 0.04,
+          c0: white(),
+          c1: tip(),
+          band: 0,
+          ao: 1,
+          rnd: R(),
+          fade: 1,
+          key: 100 + R(),
+        });
+      }
+      // 指の付け根のすきまから見える短い毛
+      for (let k = 0; k < 54; k++) {
+        const gap = [-10, 0, 10][k % 3];
+        strands.push({
+          batch: 'pawfur',
+          p: [gap + (R() * 2 - 1) * 1.8, 56 + R() * 3, 3],
+          dir: U.norm([(R() - 0.5) * 0.4, 1, 0.3]),
+          n: [0, 0, 1],
+          len: 2 + R() * 2.5,
+          width: 0.8 + R() * 0.3,
+          group: 6 + side,
+          bend: 0.02,
+          c0: white(),
+          c1: tip(),
+          band: 0,
+          ao: 1,
+          rnd: R(),
+          fade: 1,
+          key: 200 + R(),
+        });
+      }
+    }
+
     // ----- 並べ替えと詰め込み -----
-    const order = ['body', 'head', 'eyeRim', 'whiskers', 'arms', 'shoulder'];
+    const order = ['body', 'head', 'eyeRim', 'whiskers', 'arms', 'shoulder', 'pawfur'];
     const batches = {};
     const out = new Float32Array(strands.length * M.STRIDE);
     let off = 0;
