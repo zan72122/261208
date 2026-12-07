@@ -319,7 +319,7 @@ def rgb(h):
     return np.array([int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)])
 
 
-def light_fur(N, P, AO, albedo, L=(-0.2, 0.62, 0.78), wrap=0.55, amb=0.5, key=0.8, rim=0.16):
+def light_fur(N, P, AO, albedo, L=(-0.2, 0.62, 0.78), wrap=0.55, amb=0.5, key=0.8, rim=0.16, bounce=0.3):
     L = normalize(np.array(L, float))
     ndl = (N @ L + wrap) / (1 + wrap)
     ndl = np.clip(ndl, 0, 1)
@@ -329,6 +329,9 @@ def light_fur(N, P, AO, albedo, L=(-0.2, 0.62, 0.78), wrap=0.55, amb=0.5, key=0.
     cool = np.array([0.85, 0.9, 1.0])
     lit = (amb * (0.75 + 0.25 * sky) * AO)[:, None] * cool * 1.0 + (key * ndl * (0.55 + 0.45 * AO))[:, None] * warm
     col = albedo * lit + (rim * fres * (0.4 + 0.6 * np.clip(N[:, 1] + 0.3, 0, 1)))[:, None] * np.array([1.0, 0.93, 0.82]) * albedo * 1.3
+    # warm light bounced up from the wood-shaving bedding onto undersides
+    up = np.clip(-N[:, 1] * 0.8 + 0.2, 0, 1) * (0.6 + 0.4 * AO)
+    col = col + (bounce * up)[:, None] * np.array([1.0, 0.9, 0.74]) * albedo
     return col
 
 
@@ -353,7 +356,8 @@ def make_strands(R, rng, root_sel, albedo, shade, length, density, flow, lift_de
     total = prob.sum()
     if total <= 0:
         return None
-    n_target = int(count_scale * (R.mask.ravel()[R.hidx] * (root_sel > 0)).sum() * 0.55)
+    # density < 1 thins the coat (e.g. skin stretched over a full cheek pouch)
+    n_target = int(count_scale * (R.mask.ravel()[R.hidx] * (root_sel > 0) * np.clip(density, 0, None)).sum() * 0.55)
     p = prob / total
     picks = rng.choice(len(P), size=n_target, p=p)
     Pi = P[picks] + rng.normal(0, 0.5 / ppu, (n_target, 3)) * np.array([1, 1, 0])
@@ -362,7 +366,9 @@ def make_strands(R, rng, root_sel, albedo, shade, length, density, flow, lift_de
     # tangent
     T = Fi - (np.sum(Fi * Ni, 1, keepdims=True)) * Ni
     T = normalize(T + rng.normal(0, 0.18, T.shape))
-    lift = np.radians(lift_deg + rng.normal(0, 6, n_target))
+    lift_d = np.asarray(lift_deg, float)
+    lift_d = lift_d[picks] if lift_d.ndim else lift_d     # per hit point or one value
+    lift = np.radians(lift_d + rng.normal(0, 6, n_target))
     D = normalize(T * np.cos(lift)[:, None] + Ni * np.sin(lift)[:, None])
     Lh = length[picks] * (0.7 + 0.6 * rng.random(n_target))
     # bend toward gravity-ish / along tangent: quadratic curve

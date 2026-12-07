@@ -71,9 +71,9 @@ if __name__ == '__main__':
     out = sys.argv[1]
     rows = []
     for pose in ('stand', 'sit'):
-        row = [rig(pose, c) for c in (0, 4, 8)]
+        row = [rig(pose, c) for c in (0, 8, 16)]
         rows.append(row)
-    row = [rig('stand', 0, lid=2), rig('stand', 2, head_rot=-25), rig('sit', 6, lid=1)]
+    row = [rig('stand', 0, lid=2), rig('stand', 4, head_rot=-25), rig('sit', 12, lid=1)]
     rows.append(row)
     w, h = rows[0][0].size
     sheet = Image.new('RGB', (w * 3, h * len(rows)))

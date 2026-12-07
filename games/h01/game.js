@@ -470,6 +470,12 @@ const ham = {
   pose: 0,                 // 0 stand .. 1 sit
   headRot: 0, headRotT: 0, headTilt: 0,
   cheek: 0, cheekVis: 0, pop: 0,
+  cheekCont: null,         // continuous pouch fullness while it is being emptied
+  squeeze: 0,              // paws pressing the pouches (0..1)
+  jig: { y: 0, v: 0 },     // pouch jiggle spring (fraction of stretch)
+  stepKick: 0,             // a foot just landed
+  headAng: 0, headAngV: 0, headAngA: 0,
+  noseTw: 0, noseTwNext: 0.5, noseTwT: 0,
   walkAmt: 0, walkPh: 0, stepAcc: 0,
   breathPh: 0, breathRate: 1.6,
   blink: -1, blinkNext: 2, sleepy: 0,
@@ -481,7 +487,9 @@ const ham = {
   firstTrip: true, loadTarget: 8, trips: 0,
   script: null,
 };
-const HEAD_N = HAM.cheeks.length - 1;
+const HEAD_N = HAM.cheeks.length - 1;   // pouch sprite levels (0 .. HEAD_N)
+const CHEEK_MAX = 8;                      // mouthfuls a pouch pair can hold
+const load = () => clamp(ham.cheekVis / CHEEK_MAX, 0, 1);
 
 function hamBase() {
   // world-space frame of the hamster (y down; model y must be negated)
@@ -494,19 +502,80 @@ function neckPos() {
   return [lerp(ns[0], nt[0], p), lerp(ns[1], nt[1], p)];
 }
 function bodyFrame(base) {
-  const ph = ham.walkPh;
-  const bob = (1 - Math.cos(2 * ph)) * 0.5 * 0.13 * ham.walkAmt;
-  const roll = Math.sin(ph) * (1.3 + ham.cheekVis * 0.35) * ham.walkAmt * DEG;
-  return base.t(0, -bob).r(-roll);
+  // waddle: the heavier the pouches, the more the body rocks over each
+  // stepping foot and shifts its weight
+  const ph = ham.walkPh, wa = ham.walkAmt, L = load();
+  const bob = (1 - Math.cos(2 * ph)) * 0.5 * (0.13 + 0.06 * L) * wa;
+  const roll = Math.sin(ph) * (1.1 + 3.4 * L) * wa * DEG;
+  const shift = Math.sin(ph) * 0.12 * L * wa;
+  return base.t(shift, -bob).r(-roll);
+}
+function headLag() {
+  // heavy cheeks swing a beat behind the body
+  const L = load();
+  return -Math.sin(ham.walkPh - 0.9) * (0.6 + 2.6 * L) * ham.walkAmt;
 }
 function headFrame(base) {
   const b = breath();
   const [nx, ny] = neckPos();
-  const rot = (lerp(0, AN.sit_head_rot, ease(ham.pose)) + ham.headRot + ham.headTilt) * DEG;
+  const rot = (lerp(0, AN.sit_head_rot, ease(ham.pose)) + ham.headRot + ham.headTilt + headLag()) * DEG;
   const sq = 1 + 0.07 * ham.pop;
-  return bodyFrame(base).t(nx * (1 + b * 0.3), -ny * (1 + b)).r(-rot).s(sq, 1 + 0.04 * ham.pop);
+  return bodyFrame(base).t(nx * (1 + b * 0.2), -ny * (1 + b * 0.5)).r(-rot).s(sq, 1 + 0.04 * ham.pop);
 }
 function breath() { return Math.sin(ham.breathPh) * 0.012 * (1 - 0.5 * ham.walkAmt); }
+
+// ---- local warps: breathing flanks, breathing / jiggling / squeezed pouches
+// A layer is redrawn into an offscreen canvas in thin strips, each strip
+// stretched a little about a pivot line (no seams: strips are pixel aligned),
+// then the result is drawn with the layer's usual transform.
+const WARP_N = 22, warpPool = {};
+function drawWarp(slot, name, M, alpha, spec) {
+  if (alpha <= 0.003) return;
+  const info = LYR[name], img = IMG[name];
+  const pw = img.width, ph = img.height, ppu = pw / info.w;
+  const vert = spec.axis === 'v';
+  const pad = Math.ceil((vert ? ph : pw) * 0.12);
+  const cw = vert ? pw : pw + 2 * pad, chh = vert ? ph + 2 * pad : ph;
+  let c = warpPool[slot];
+  if (!c) c = warpPool[slot] = document.createElement('canvas');
+  if (c.width !== cw || c.height !== chh) { c.width = cw; c.height = chh; }
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, cw, chh);
+  const scaleAt = m => { let k = 1; for (const [cx, sg, a] of spec.bumps) k += a * Math.exp(-(((m - cx) / sg) ** 2)); return k; };
+  if (vert) {
+    const pr = (info.y - spec.piv) * ppu;           // pivot row in image pixels
+    for (let k = 0; k < WARP_N; k++) {
+      const x0 = Math.round(k * pw / WARP_N), x1 = Math.round((k + 1) * pw / WARP_N);
+      const sc = scaleAt(info.x + (x0 + x1) / 2 / ppu);
+      g.drawImage(img, x0, 0, x1 - x0, ph, x0, pad + pr * (1 - sc), x1 - x0, ph * sc);
+    }
+    setM(WM.mul(M)); ctx.globalAlpha = alpha;
+    ctx.drawImage(c, info.x, -(info.y + pad / ppu), info.w, chh / ppu);
+  } else {
+    const pc = (spec.piv - info.x) * ppu;           // pivot column in image pixels
+    for (let k = 0; k < WARP_N; k++) {
+      const y0 = Math.round(k * ph / WARP_N), y1 = Math.round((k + 1) * ph / WARP_N);
+      const sc = scaleAt(info.y - (y0 + y1) / 2 / ppu);
+      g.drawImage(img, 0, y0, pw, y1 - y0, pad + pc * (1 - sc), y0, pw * sc, y1 - y0);
+    }
+    setM(WM.mul(M)); ctx.globalAlpha = alpha;
+    ctx.drawImage(c, info.x - pad / ppu, -info.y, cw / ppu, info.h);
+  }
+  ctx.globalAlpha = 1;
+}
+function flankSpec(sit) {
+  // ribs and belly rise and fall; mostly the belly line moves
+  const b = Math.sin(ham.breathPh) * (0.024 - 0.01 * ham.walkAmt);
+  return sit ? { axis: 'h', piv: -2.6, bumps: [[4.2, 2.0, b * 1.2]] }
+             : { axis: 'v', piv: 6.5, bumps: [[0.2, 2.4, b]] };
+}
+function pouchSpec(level) {
+  const a = AN.cheek[level];
+  const L = load();
+  const br = Math.sin(ham.breathPh + 0.7) * (0.012 + 0.012 * L) * (1 - 0.4 * ham.walkAmt);
+  const amp = br + ham.jig.y - 0.09 * ham.squeeze * (0.3 + 0.7 * L);
+  return { axis: 'v', piv: a[1] + a[3] * 0.55, bumps: [[a[0], a[2] * 0.85, amp]] };
+}
 ham.mouthWorld = function () { return headFrame(hamBase()).ap(AN.mouth[0], -AN.mouth[1]); };
 ham.headWorld = function () { return headFrame(hamBase()).ap(1.0, -0.2); };
 
@@ -524,13 +593,13 @@ function drawHamster() {
   const b = breath();
   // soft contact shadow
   setM(WM.mul(new Mat().t(ham.x, ham.y).r(ham.ang)));
-  const sw = (5.6 - p * 1.6 + ham.cheekVis * 0.25) * HS, sh = 1.0 * HS;
+  const sw = (5.6 - p * 1.6 + load() * 1.9) * HS, sh = 1.0 * HS;
   const gr = ctx.createRadialGradient(0, 0, 1, 0, 0, sw);
   gr.addColorStop(0, 'rgba(40,24,10,0.34)'); gr.addColorStop(1, 'rgba(40,24,10,0)');
   ctx.save(); ctx.scale(1, sh / sw); ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(ham.dir * (0.4 + p * 0.3) * HS, 0, sw, 0, 6.29); ctx.fill(); ctx.restore();
 
   const body = bodyFrame(base);
-  const bodyS = body.s(1 + b * 0.3, 1 + b);
+  const bodyS = body.s(1 + b * 0.15, 1 + b * 0.3);
   const fs = AN.feet_stand;
   const ph = ham.walkPh, wa = ham.walkAmt;
   const footM = (a, off, raise = 0) => {
@@ -548,8 +617,8 @@ function drawHamster() {
   // far ear
   drawL('ear_f', hf.t(LYR.ear_f.px, -LYR.ear_f.py).r(-ham.earF * DEG).t(-LYR.ear_f.px, LYR.ear_f.py), 1);
   // bodies (cross-fade without see-through)
-  if (p < 0.5) { drawL('body_stand', bodyS, 1); drawL('body_sit', bodyS, p * 2); }
-  else { drawL('body_sit', bodyS, 1); drawL('body_stand', bodyS, (1 - p) * 2); }
+  if (p < 0.5) { drawWarp('b0', 'body_stand', bodyS, 1, flankSpec(false)); drawWarp('b1', 'body_sit', bodyS, p * 2, flankSpec(true)); }
+  else { drawWarp('b0', 'body_sit', bodyS, 1, flankSpec(true)); drawWarp('b1', 'body_stand', bodyS, (1 - p) * 2, flankSpec(false)); }
   // near feet
   const paw = ham.pawLift;
   if (standA > 0.01) {
@@ -559,14 +628,15 @@ function drawHamster() {
   }
   drawL('foot_h', base.t(0.95, -1.62), sitA);
   // head group
-  const chv = clamp(ham.cheekVis, 0, HEAD_N);
+  const chv = clamp(ham.cheekVis / CHEEK_MAX * HEAD_N, 0, HEAD_N);
   const i0 = Math.floor(chv), fr = chv - i0;
-  drawL('head_' + i0, hf, 1);
-  if (fr > 0.03 && i0 < HEAD_N) drawL('head_' + (i0 + 1), hf, fr);
+  drawWarp('h0', 'head_' + i0, hf, 1, pouchSpec(i0));
+  if (fr > 0.03 && i0 < HEAD_N) drawWarp('h1', 'head_' + (i0 + 1), hf, fr, pouchSpec(i0 + 1));
   if (ham.blink >= 0) drawL('lid_' + ham.blink, hf, 1);
   else if (ham.sleepy > 0.05) drawL('lid_' + (ham.sleepy > 0.75 ? 2 : ham.sleepy > 0.4 ? 1 : 0), hf, 1);
   drawWhiskers(hf);
-  drawL('nose', hf.t(0, -ham.noseOff), 1);
+  const nz = AN.nose, flare = 1 + ham.noseOff * 1.6;
+  drawL('nose', hf.t(nz[0], -nz[1] - ham.noseOff).s(flare, 1 + ham.noseOff * 0.8).t(-nz[0], nz[1]), 1);
   drawL('ear_n', hf.t(LYR.ear_n.px, -LYR.ear_n.py).r(-ham.earN * DEG).t(-LYR.ear_n.px, LYR.ear_n.py), 1);
   // hands (sit)
   if (sitA > 0.02) {
@@ -576,18 +646,35 @@ function drawHamster() {
     drawL('hand', bf.t(hd.nx, -hd.ny).r(-hd.nr * DEG), sitA);
   }
 }
+// Whiskers are springy: every footstep and head turn sets them swinging,
+// the tips trail behind the roots, and while sniffing they whisk back and
+// forth together the way rodents sweep them.
 const WHISK = [];
-for (let i = 0; i < 7; i++) WHISK.push({ r: i % 3, a: -26 + i * 9 + rnd(-3, 3), L: rnd(2.6, 3.9), c: Math.random() < 0.3 ? 'rgba(70,55,45,0.45)' : 'rgba(255,250,240,0.6)', ph: rnd(6) });
+for (let i = 0; i < 7; i++) WHISK.push({ r: i % 3, a: -26 + i * 9 + rnd(-3, 3), L: rnd(2.6, 3.9), c: Math.random() < 0.3 ? 'rgba(70,55,45,0.45)' : 'rgba(255,250,240,0.6)', ph: rnd(6), th: 0, v: 0, k: rnd(0.75, 1.25) });
+function updateWhiskers(dt) {
+  const L = load();
+  const kick = ham.stepKick; ham.stepKick = 0;
+  for (const w of WHISK) {
+    const om = 2 * Math.PI * 6.5 * (1.15 - w.L * 0.08), z = 0.14;
+    if (kick) w.v += kick * (3.2 + 4.5 * L) * w.k * (0.7 + 0.6 * Math.random());
+    const acc = -om * om * w.th - 2 * z * om * w.v - ham.headAngA * 0.5 * w.k;
+    w.v += acc * dt; w.th += w.v * dt;
+    w.th = clamp(w.th, -0.5, 0.5);
+  }
+}
 function drawWhiskers(hf) {
   setM(WM.mul(hf));
   ctx.lineCap = 'round';
   const t = TIME;
+  const whisk = Math.sin(t * 2 * Math.PI * 8) * 9 * ham.sniff;     // active whisking
   for (const w of WHISK) {
     const r = AN.whisk[w.r];
-    const wig = Math.sin(t * 28 + w.ph) * 2.5 * ham.sniff + Math.sin(t * 2 + w.ph) * 1.2;
-    const a = (w.a + wig) * DEG;
-    const x0 = r[0] - 0.15, y0 = -r[1];
-    const ex = x0 + Math.cos(a) * w.L, ey = y0 - Math.sin(a) * w.L;
+    const idle = Math.sin(t * 1.7 + w.ph) * 1.4;
+    const a = (w.a + whisk * (0.8 + 0.1 * w.r) + idle) * DEG - w.th;
+    // the whisker pad rides on the twitching nose
+    const x0 = r[0] - 0.15 + ham.noseOff * 0.4, y0 = -r[1] - ham.noseOff * 0.7;
+    const bend = -w.v * 0.045;                                     // tip lags the swing
+    const ex = x0 + Math.cos(a + bend) * w.L, ey = y0 - Math.sin(a + bend) * w.L;
     const cx = x0 + Math.cos(a) * w.L * 0.5, cy = y0 - Math.sin(a) * w.L * 0.5 - 0.25;
     ctx.strokeStyle = w.c;
     ctx.lineWidth = 0.045;
@@ -624,15 +711,37 @@ function updateHamLife(dt) {
   if (h.sniffNext <= 0) { h.sniffT = rnd(0.6, 1.6); h.sniffNext = rnd(1.2, 4); }
   if (h.sniffT > 0) { h.sniffT -= dt; h.sniff = Math.min(1, h.sniff + dt * 8); if (Math.random() < dt * 3) SFX.sniff(h.x); }
   else h.sniff = Math.max(0, h.sniff - dt * 5);
-  h.noseOff = Math.sin(TIME * 52) * 0.055 * h.sniff;
+  // even at rest the nose never stops: little runs of quick twitches
+  h.noseTwNext -= dt;
+  if (h.noseTwNext <= 0) { h.noseTwT = rnd(0.25, 0.6); h.noseTwNext = rnd(0.5, 1.6); }
+  h.noseTwT -= dt;
+  h.noseTw += ((h.noseTwT > 0 ? 1 : 0.25) - h.noseTw) * Math.min(1, dt * 10);
+  const tw = Math.max(0, Math.sin(TIME * 2 * Math.PI * 6.5)) ** 2;
+  h.noseOff = tw * (0.05 * h.noseTw + 0.075 * h.sniff);
   // head micro saccades
   h.saccNext -= dt;
   if (h.saccNext <= 0) { h.saccNext = rnd(0.7, 2.6); h.headTiltT = rnd(-3.5, 4); }
   h.headTilt += ((h.headTiltT || 0) - h.headTilt) * Math.min(1, dt * 6);
-  // cheek smoothing + pop decay
-  h.cheekVis += (h.cheek - h.cheekVis) * Math.min(1, dt * 9);
+  // pouch fullness: follows the mouthful count, or the continuous value while emptying
+  const target = h.cheekCont !== null ? h.cheekCont : h.cheek;
+  h.cheekVis += (target - h.cheekVis) * Math.min(1, dt * (h.cheekCont !== null ? 14 : 9));
   h.pop = Math.max(0, h.pop - dt * 4);
+  // pouch jiggle: a soft spring that every footfall (and every new mouthful) sets going
+  {
+    const L = load(), om = 2 * Math.PI * 4.2, z = 0.22;
+    if (h.stepKick) h.jig.v += 0.95 * L;
+    h.jig.v += (-om * om * h.jig.y - 2 * z * om * h.jig.v) * dt;
+    h.jig.y = clamp(h.jig.y + h.jig.v * dt, -0.08, 0.08);
+  }
   h.headRot += (h.headRotT - h.headRot) * Math.min(1, dt * 14);
+  // head angular acceleration (drives the whiskers' inertia)
+  if (dt > 0) {
+    const ang = (h.headRot + h.headTilt + headLag()) * DEG;
+    const v = (ang - h.headAng) / dt;
+    h.headAngA = clamp((v - h.headAngV) / dt, -400, 400);
+    h.headAngV = v; h.headAng = ang;
+  }
+  updateWhiskers(dt);
   h.turn += ((h.turnT === undefined ? 1 : h.turnT) - h.turn) * Math.min(1, dt * 14);
   // position from path
   const pa = pathAt(h.s);
@@ -644,6 +753,7 @@ function updateHamLife(dt) {
 
 // ------------------------------------------------------------------ behaviour scripts (generators)
 let DT = 0, TIME = 0;
+let TIME_SCALE = 1;           // only changed by automated playtests (slow motion capture)
 let intent = null;            // set by the player
 let lastInput = -100;
 function* wait(sec) { let t = 0; while (t < sec) { t += DT; yield; } }
@@ -672,7 +782,7 @@ function* walkTo(sT, { interruptible = true } = {}) {
     ham.walkAmt = Math.min(1, ham.walkAmt + DT * 6);
     const prev = ham.walkPh;
     ham.walkPh += step / 58 * Math.PI * 2;
-    if (Math.floor(prev / Math.PI) !== Math.floor(ham.walkPh / Math.PI)) SFX.step(ham.x, !onSurface(ham.s));
+    if (Math.floor(prev / Math.PI) !== Math.floor(ham.walkPh / Math.PI)) { SFX.step(ham.x, !onSurface(ham.s)); ham.stepKick = 1; }
     yield;
   }
   while (ham.walkAmt > 0.01) { ham.walkAmt = Math.max(0, ham.walkAmt - DT * 6); yield; }
@@ -745,8 +855,8 @@ function* dip() {
   yield* wait(0.24);
   ham.headRotT = 6;
   if (got) {
-    ham.cheek = Math.min(HEAD_N, ham.cheek + 1);
-    ham.pop = 1;
+    ham.cheek = Math.min(CHEEK_MAX, ham.cheek + 1);
+    ham.pop = 1; ham.jig.v += 0.5;
     SFX.pop(ham.cheek, ham.x);
   }
   // paw tucks the seeds in
@@ -795,27 +905,33 @@ function* unload() {
   const h = ham.hands, rest = { ...h };
   ham.headRotT = -10;
   let poured = 0, t = 0, acc = 0;
+  ham.cheekCont = start;
   while (poured < total) {
     t += DT;
     const k = Math.min(1, t / 0.25);
     const w = t * 10;
     const push = (Math.sin(w) + 1) / 2;
+    ham.squeeze = push * k;               // paws press the pouches forward
     h.nx = lerp(rest.nx, 2.0 + push * 1.25, k); h.ny = lerp(rest.ny, 5.9 + push * 0.35, k); h.nr = lerp(rest.nr, 62 - push * 30, k);
     h.fx = lerp(rest.fx, 1.8 + (1 - push) * 1.1, k); h.fy = lerp(rest.fy, 6.0 + (1 - push) * 0.3, k); h.fr = lerp(rest.fr, 55 - (1 - push) * 25, k);
     ham.headRotT = -10 + push * 3;
     if (t > 0.3) {
-      acc += rate * DT;
+      acc += rate * DT * (0.35 + 1.3 * push);   // seeds come out in spurts with each push
       while (acc >= 1 && poured < total) {
         acc -= 1; poured++;
         const m = ham.mouthWorld();
         spawnPour(m[0] + rnd(-3, 3), m[1] + rnd(-2, 4), 1);
       }
       clickBudget = Math.min(clickBudget + DT * 40, 10);
-      ham.cheek = Math.max(0, Math.ceil(start * (1 - poured / total) - 0.001));
+      // the pouches shrink smoothly as they empty
+      ham.cheekCont = start * (1 - poured / total);
+      ham.cheek = Math.max(0, Math.ceil(ham.cheekCont - 0.001));
     }
     yield;
   }
-  ham.cheek = 0;
+  ham.cheek = 0; ham.cheekCont = 0;
+  for (let q = 0; q < 12; q++) { ham.squeeze *= 0.75; yield; }
+  ham.squeeze = 0; ham.cheekCont = null;
   Object.assign(h, rest);
   ham.headRotT = 0;
   yield* wait(0.6);
@@ -839,7 +955,7 @@ function* brain() {
       if (it.type === 'pet') { yield* react(); continue; }
       if (it.type === 'eat') {
         if (heap.count === 0 && floorSeeds.length === 0) callScoop();
-        if (ham.cheek < HEAD_N && (heap.count > 0 || floorSeeds.length)) { yield* goEat(); continue; }
+        if (ham.cheek < CHEEK_MAX && (heap.count > 0 || floorSeeds.length)) { yield* goEat(); continue; }
         if (ham.cheek > 0) { yield* goHomeAndUnload(); continue; }
       }
       if (it.type === 'home') { if (ham.cheek > 0) { yield* goHomeAndUnload(); continue; } yield* walkTo(S_UNLOAD); yield* sniffAround(1); continue; }
@@ -910,10 +1026,10 @@ function endPointer(e) {
   if (held) {
     const m = ham.mouthWorld();
     const i = fly.indexOf(held);
-    if (Math.hypot(held.x - m[0], held.y - m[1]) < 110 && ham.cheek < HEAD_N && ham.pose < 0.5) {
+    if (Math.hypot(held.x - m[0], held.y - m[1]) < 110 && ham.cheek < CHEEK_MAX && ham.pose < 0.5) {
       // hand-fed!
       held.kind = 'toMouth'; held.sx = held.x; held.sy = held.y; held.t = 0; held.dur = 0.18; held.vr = 8;
-      ham.cheek = Math.min(HEAD_N, ham.cheek + 1); ham.pop = 1;
+      ham.cheek = Math.min(CHEEK_MAX, ham.cheek + 1); ham.pop = 1; ham.jig.v += 0.5;
       setTimeout(() => { SFX.crunch(ham.x); SFX.pop(ham.cheek, ham.x); }, 120);
       ham.headRotT = -8; setTimeout(() => { ham.headRotT = 0; }, 260);
     } else if (moved < 18) {
@@ -1019,7 +1135,7 @@ function drawRipples(dt) {
 function drawHint() {
   const idle = TIME - lastInput;
   if (idle < 9 || TIME < 6) return;
-  if (!(onSurface(ham.s) && ham.cheek < HEAD_N && heap.count > 0 && ham.pose < 0.5)) return;
+  if (!(onSurface(ham.s) && ham.cheek < CHEEK_MAX && heap.count > 0 && ham.pose < 0.5)) return;
   const tx = DISH.cx, ty = DISH.rim_y - 30;
   const ph = (TIME * 0.8) % 1;
   for (let k = 0; k < 2; k++) {
@@ -1035,7 +1151,7 @@ let lastT = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   const t = now / 1000;
-  DT = Math.min(0.05, Math.max(0, t - (lastT || t)));
+  DT = Math.min(0.05, Math.max(0, t - (lastT || t))) * TIME_SCALE;
   lastT = t;
   if (ready && NARROW) {
     const lo = VW / 2 - 140, hi = W + 140 - VW / 2;
@@ -1147,6 +1263,7 @@ document.addEventListener('visibilitychange', () => { if (AC) { if (document.hid
 window.__h01 = {   // read-only hook for automated playtests
   ham, heap, PILE, fly, floorSeeds, LAY, pileTopY,
   get time() { return TIME; },
+  set timeScale(v) { TIME_SCALE = v; },
   toScreen: (x, y) => [OX + x * SC, OY + y * SC],
 };
 })();

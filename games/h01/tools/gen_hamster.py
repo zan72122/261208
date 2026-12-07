@@ -21,7 +21,7 @@ ONLY = [a for a in sys.argv[1:] if not a.startswith('--')]
 M = head_xform()
 PIVOT_L = np.array([-1.45, -0.75, 0.0])          # neck pivot, head-local
 PIVOT_STAND = M @ PIVOT_L + HEAD_POS_STAND           # model space (stand)
-CHEEKS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+CHEEKS = [round(i * 0.125, 3) for i in range(17)]     # pouch fullness levels (sprite per level)
 
 
 def to_head_local(Pm, head_pos=HEAD_POS_STAND):
@@ -39,17 +39,50 @@ def head_fur(R):
     muz = smoothstep(1.2, 3.2, Ph[:, 0])
     length = 0.27 - 0.15 * muz
     length = length * (1 - t) + 0.4 * t
-    # stretched pouch: fur lies flatter / shorter
-    w = R.weight(['cheekN', 'cheekF'], 0.3) * min(R.cheek, 1.5) / 1.5
-    length = length * (1 - 0.25 * w)
-    return length, np.ones(len(Ph)), flow
+    # --- stretched pouch -------------------------------------------------
+    # The skin of a full pouch is pulled tight: the same hairs spread over a
+    # much larger area (thinner coat, partings between combed tufts), they are
+    # dragged back from the pouch opening at the mouth corner and lie flat.
+    st = pouch_stretch(R.cheek)
+    w = R.weight(pouch_names(R), 0.3)
+    s = w * st
+    root = np.array([1.75, -0.95, 0.75])                 # pouch opening, behind the mouth corner
+    rad = Ph - root
+    rad[:, 0] = np.minimum(rad[:, 0], -0.25)             # always combed backwards
+    rad = normalize(rad) + np.array([0, -0.12, 0])
+    f_local = normalize(f * (1 - s[:, None]) + normalize(rad) * s[:, None])
+    # strongly pulled fur is also more orderly (longer flow vector = less jitter)
+    flow = (f_local * (1 + 2.2 * s)[:, None]) @ M.T
+    length = length * (1 - 0.42 * s)
+    # partings: tufts separate along lines fanning out from the opening
+    az = np.arctan2(rad[:, 1], rad[:, 2] + 0.35) + 0.25 * np.sin(Ph[:, 0] * 2.3)
+    part = 0.5 + 0.5 * np.cos(az * 15)
+    density = (1 - 0.55 * s) * (1 - 0.6 * s * part ** 3)
+    # seeds bulging under the skin stretch it the most
+    seeds = [n for n in R.names if n.startswith('pseed')]
+    if seeds:
+        density = density * (1 - 0.35 * R.weight(seeds, 0.14) * st)
+    lift = 22 - 15 * s
+    return length, density, flow, {'lift': lift, 'salpha': 1 - 0.25 * s}
+
+
+def pouch_skin(R, mat, base, shade):
+    """pinkish skin glimpsed through the thinned coat of a stretched pouch."""
+    st = pouch_stretch(R.cheek)
+    if st <= 0:
+        return base, shade
+    w = R.weight(pouch_names(R), 0.3) * st
+    skin = skin_shade(R.N, R.AO, rgb('f2c6b8'), spec=0.12) * 1.06
+    a = (0.55 * w)[:, None]
+    base = base * (1 - a) + skin * a
+    return base, shade
 
 
 def head_colour(R):
     Ph = to_head_local(R.P)
     ch = head_color(Ph, R.N, R)
     cb = body_color(R.P, R.N)
-    t = smoothstep(-0.4, -2.2, Ph[:, 0]) * (1 - R.weight(['cheekN', 'cheekF'], 0.3))
+    t = smoothstep(-0.4, -2.2, Ph[:, 0]) * (1 - R.weight(pouch_names(R), 0.3))
     return ch * (1 - t[:, None]) + cb * t[:, None]
 
 
@@ -211,7 +244,8 @@ def gen_heads():
         hp = head_prims(cheek=c, with_eye=True, with_nose=False)
         prims = [p.transformed(M, HEAD_POS_STAND) for p in hp]
         b = bounds_of(prims, pad=0.6)
-        R, buf = render_model(prims, b, head_colour, head_fur, seed=20, alpha_fn=head_alpha, cheek=c)
+        R, buf = render_model(prims, b, head_colour, head_fur, seed=20, alpha_fn=head_alpha, cheek=c,
+                              post_fn=pouch_skin)
         put('head_%d' % i, buf, b, origin=PIVOT_STAND)
     manifest['cheeks'] = CHEEKS
 

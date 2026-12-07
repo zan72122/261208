@@ -52,6 +52,10 @@ def head_prims(cheek=0.0, with_eye=True, lid=0.0, with_nose=True, ears=False):
     cr, cc, crot = cheek_geom(c)
     P.append(Prim('cheekN', cc, cr, crot, k=0.6 - 0.1 * min(c, 1)))
     P.append(Prim('cheekF', (cc[0], cc[1], -cc[2]), cr, crot, k=0.6 - 0.1 * min(c, 1)))
+    # sunflower seeds packed inside the near pouch, pressing the thin skin out
+    for j, (sc, sr, sR, vis) in enumerate(pouch_seeds(c)):
+        if vis > 0.01:
+            P.append(Prim('pseed%d' % j, sc, sr, sR, k=0.2))
     if with_nose:
         P.append(Prim('nose', tuple(NOSE_C), (0.3, 0.27, 0.38), k=0.12, mat='skin'))
     if with_eye:
@@ -71,6 +75,67 @@ def cheek_geom(c):
     return cr, cc, rotm(pitch=-12 + 4 * c)
 
 
+# Seeds inside the near pouch, given as directions on the pouch ellipsoid
+# (pouch-local, z toward the viewer) and the pouch fullness at which each one
+# starts to press against the skin. The same seeds keep their places at every
+# fullness, so neighbouring sprite levels blend smoothly.
+def _make_pouch_seeds(n=13, seed=7):
+    """Scatter seeds over the side of the pouch that faces the viewer:
+    irregular places and angles (never in rows, never on the outline where
+    they would turn the silhouette lumpy), each showing at its own fullness."""
+    rng = np.random.default_rng(seed)
+    Mh = rotm(yaw=HEAD_YAW, pitch=HEAD_PITCH)
+    cr, cc, crot = cheek_geom(1.2)
+    pts = []
+    while len(pts) < n:
+        u = np.array([rng.uniform(-0.95, 0.55), rng.uniform(-0.7, 0.6), rng.uniform(0.55, 1.0)])
+        u = u / np.linalg.norm(u)
+        n_cam = Mh @ (crot @ normalize(u / np.array(cr)))
+        if n_cam[2] < 0.72:                      # too close to the outline
+            continue
+        if all(np.linalg.norm(u - q[:3]) > 0.33 for q in pts):
+            pts.append(np.array([*u, rng.uniform(0, 180), 0.0]))
+    order = rng.permutation(n)
+    for rank, i in enumerate(order):
+        pts[i][4] = 0.4 + 1.35 * rank / (n - 1)
+    return [tuple(float(v) for v in q) for q in pts]
+
+
+SEED_R = np.array([0.64, 0.22, 0.1])      # long, wide, thin (cm)
+
+
+def pouch_stretch(c):
+    """0 (empty pouch) .. 1 (skin stretched to the limit)."""
+    return float(smoothstep(0.1, 2.0, np.array(c)))
+
+
+def pouch_seeds(c):
+    """[(centre, radii, R, visibility)] in head-local space for the near pouch."""
+    cr, cc, crot = cheek_geom(c)
+    cr, cc = np.array(cr), np.array(cc)
+    out = []
+    for ux, uy, uz, spin, at in POUCH_SEEDS:
+        vis = float(smoothstep(at, at + 0.35, np.array(c)))
+        u = normalize(np.array([ux, uy, uz]))
+        s_loc = u * cr                                  # point on the pouch surface (local)
+        n_loc = normalize(u / cr)                       # outward normal there (local)
+        s_w = cc + crot @ s_loc
+        n_w = normalize(crot @ n_loc)
+        # seed lies flat under the skin: thin axis along the normal
+        ref = normalize(np.array([math.cos(math.radians(spin)), math.sin(math.radians(spin)), 0.0]))
+        t = normalize(ref - n_w * (ref @ n_w))
+        b = np.cross(n_w, t)
+        Rm = np.stack([t, b, n_w], 1)
+        h = 0.028 * vis                                 # how far it lifts the skin (barely)
+        centre = s_w + n_w * (h - SEED_R[2] - 0.12 * (1 - vis))
+        out.append((tuple(centre), tuple(SEED_R * (0.85 + 0.15 * vis)), Rm, vis))
+    return out
+
+
+def pouch_names(R):
+    return [n for n in R.names if n.startswith('cheek') or n.startswith('pseed')]
+
+
 def ear_prims(side=1):
     """side=+1 near ear, -1 far ear. In head-local space."""
     s = side
@@ -84,6 +149,10 @@ def ear_prims(side=1):
 
 def head_xform():
     return rotm(yaw=HEAD_YAW, pitch=HEAD_PITCH)
+
+
+# (ux, uy, uz, spin_deg, appears_at)
+POUCH_SEEDS = _make_pouch_seeds()
 
 
 def body_stand_prims():
@@ -139,18 +208,34 @@ def head_color(Ph, N, R):
     fl = np.exp(-((x + 0.3) / 1.0) ** 2 - ((y - (line + 0.15)) / 0.42) ** 2)
     col = col + (FLASH - col) * (0.45 * fl)[:, None]
     # pouch: coloured by its own latitude: golden top, faint flash band, cream belly
-    w = R.weight(['cheekN', 'cheekF'], 0.3)
+    w = R.weight(pouch_names(R), 0.3)
     cr, cc, crot = cheek_geom(R.cheek)
     v = ((Ph - np.array(cc) * np.array([1, 1, 1])) @ crot) / np.array(cr)
     vy = v[:, 1]
     pc = GOLD[None] * np.ones((n, 1))
     pc = pc + (GOLD_LIGHT - pc) * smoothstep(0.6, 0.0, vy)[:, None] * 0.7
-    pc = pc + (FLASH - pc) * (0.4 * np.exp(-((vy + 0.05) / 0.16) ** 2) * smoothstep(0.6, -0.4, v[:, 0]))[:, None]
-    pc = pc + (CREAM - pc) * smoothstep(-0.05, -0.38, vy)[:, None]
+    # the dark cheek flash thins out as the skin under it is stretched
+    flash = 0.4 * (1 - 0.6 * pouch_stretch(R.cheek))
+    pc = pc + (FLASH - pc) * (flash * np.exp(-((vy + 0.05) / 0.16) ** 2) * smoothstep(0.6, -0.4, v[:, 0]))[:, None]
+    pc = pc + ((CREAM + CREAM_WARM) / 2 - pc) * smoothstep(-0.05, -0.38, vy)[:, None]
     # front of the pouch blends into the white muzzle
     pc = pc + (CREAM - pc) * (smoothstep(0.55, 0.95, v[:, 0]) * smoothstep(0.5, 0.0, vy))[:, None]
     wc = w * smoothstep(0.0, 0.25, R.cheek + 0.25)
     col = col * (1 - wc[:, None]) + pc * wc[:, None]
+    # seeds seen faintly through the stretched skin: a cool shadow with the
+    # seed's lengthwise stripes
+    st = pouch_stretch(R.cheek)
+    for j, (sc, sr, sR, vis) in enumerate(pouch_seeds(R.cheek)):
+        name = 'pseed%d' % j
+        if name not in R.names:
+            continue
+        ws = R.weight([name], 0.14) * vis * st
+        loc = ((Ph - np.array(sc)) @ sR) / np.array(sr)
+        stripe = 0.5 + 0.5 * np.cos(loc[:, 1] * math.pi * 2.6)
+        tint = np.array([0.43, 0.36, 0.35]) * (0.8 + 0.35 * stripe)[:, None]
+        a = (0.3 * ws * smoothstep(1.15, 0.55, np.abs(loc[:, 1]))
+             * (0.45 + 0.55 * smoothstep(-0.6, 0.2, N[:, 1])))[:, None]   # fainter on the shaded underside
+        col = col * (1 - a) + tint * a
     return col
 
 
@@ -229,11 +314,17 @@ def render_model(prims, bounds, color_fn, fur_fn, seed=1, count_scale=1.0, ztol=
     if post_fn is not None:
         base, shade = post_fn(R, mat, base, shade)
     rng = np.random.default_rng(seed)
-    length, density, flow = fur_fn(R)
+    res = fur_fn(R)
+    length, density, flow = res[:3]
+    extra = res[3] if len(res) > 3 else {}
     sel = is_fur.astype(float) + 0.18 * is_ear
     length = np.where(is_ear, 0.09, length)
+    kw = dict(strand_kw or {})
+    if 'lift' in extra:
+        kw['lift_deg'] = extra['lift']
+    s_amult = amult * extra['salpha'] if 'salpha' in extra else amult
     st = make_strands(R, rng, sel, albedo, shade, length, density, flow,
-                      count_scale=count_scale, amult=amult, **(strand_kw or {}))
+                      count_scale=count_scale, amult=s_amult, **kw)
     buf = composite(R, base, alpha, [st], ztol=ztol)
     return R, downsample(buf, SS)
 
