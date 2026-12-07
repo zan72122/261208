@@ -18,6 +18,7 @@
     bowlJiggle: 0, bottleWobble: 0, houseShake: 0,
     fling: false, flingDone: false, flingT: 0,
     sleepy: 0, boost: 0, runAccum: 0, surge: 0,
+    slow: 0, timeScale: 1, climaxT: 0,          // slow-motion close-up at the top speed
     meteor: null, bird: null,
     lastInput: -10, hintT: 0, hint: null,
     emitAcc: 0,
@@ -59,7 +60,9 @@
     if (H.mode !== 'wheel') yield* H.hopIntoWheel();
     yield* H.runWheel(stopFn);
     if (D.phase === 'night1' || D.phase === 'night2' || D.phase === 'fling') {
-      yield* H.wait(0.3);
+      // out of breath after a hard run: she stands and pants before hopping out
+      if (H.exert > 0.3) yield* H.catchBreath(G.lerp(2.2, 4.0, H.exert));
+      else yield* H.wait(0.3);
       yield* H.hopOutOfWheel();
     }
   }
@@ -154,10 +157,13 @@
         // the drum gets faster and faster all by itself; taps make it faster still
         const auto = 0.22 + Math.min(1, world.runAccum / 21) * 0.80;
         w.target = Math.min(1.0, auto + world.boost);
-        if (H.idle()) H.run(wheelSession(() => D.phase !== 'night1' && D.phase !== 'fling'), 'wheel');
-        if (H.running && Math.abs(w.omega) >= w.omegaMax * 0.965 && !world.flingDone) startFling();
+        if (H.idle()) H.run(wheelSession(() => D.phase !== 'night1' && D.phase !== 'climax' && D.phase !== 'fling'), 'wheel');
+        if (H.running && Math.abs(w.omega) >= w.omegaMax * 0.965 && !world.flingDone) startClimax();
         break;
       }
+      case 'climax':
+        w.target = 1.0;
+        break;
       case 'fling': {
         world.flingT += dt;
         w.target = 1.0;
@@ -203,6 +209,25 @@
     }
     if (D.phase !== 'daylapse') D.waking = false;
     world.boost = Math.max(0, world.boost - dt * 0.035);
+  }
+
+  // top speed: time slows down and the camera moves in on her (fur streaming, ears flat,
+  // paws gripping the tread) for a few seconds, then the bedding fountain bursts out
+  function startClimax() {
+    setPhase('climax');
+    world.climaxT = 0;
+    G.Audio.whoosh();
+  }
+  function updateClimax(rdt) {
+    if (D.phase === 'climax') {
+      world.climaxT += rdt;
+      world.slow = G.approach(world.slow, 1, 4.5, rdt);
+      if (world.climaxT > 3.6) startFling();
+    } else {
+      world.slow = G.approach(world.slow, 0, 3.5, rdt);
+      if (world.slow < 0.002) world.slow = 0;
+    }
+    world.timeScale = G.lerp(1, 0.16, world.slow);
   }
 
   function startFling() {
@@ -347,11 +372,12 @@
     }
   }
   const asleep = () => D.phase === 'sleep' || (D.phase === 'dawn' && H.sleeping) || (D.phase === 'daylapse' && !D.waking);
-  const locked = () => D.phase === 'intro' || D.phase === 'dawn' || D.phase === 'sleep' || D.phase === 'daylapse' || D.phase === 'fling' || H.mode === 'air';
+  const locked = () => D.phase === 'intro' || D.phase === 'climax' || D.phase === 'dawn' || D.phase === 'sleep' || D.phase === 'daylapse' || D.phase === 'fling' || H.mode === 'air';
 
   function onTap(x, y) {
     world.lastInput = world.time;
     world.hint = null;
+    if (D.phase === 'climax') { ripple(x, y); G.Audio.pop(); return; }
     const W = L.wheel;
     const B = L.bowl, Bo = L.bottle, Ho = L.house, Wi = L.window;
     // the hamster herself
@@ -386,7 +412,7 @@
         const end = world.time + G.rand(10, 15);
         H.run(wheelSession(() => world.time > end || D.phase !== 'night2'), 'wheel');
       } else if (D.phase === 'night1' && H.taskName !== 'wheel' && H.mode !== 'air') {
-        H.run(wheelSession(() => D.phase !== 'night1' && D.phase !== 'fling'), 'wheel');
+        H.run(wheelSession(() => D.phase !== 'night1' && D.phase !== 'climax' && D.phase !== 'fling'), 'wheel');
       }
       return;
     }
@@ -446,6 +472,7 @@
       if (d < -Math.PI) d += G.TAU;
       pointer.lastAng = ang;
       const w = world.wheel;
+      if (D.phase === 'climax') return;
       if (H.sleeping) { world.rockWheel(G.clamp(d, -0.05, 0.05)); return; }
       w.omega = G.lerp(w.omega, G.clamp(d / Math.max(dt, 0.008), -w.omegaMax, w.omegaMax), 0.3);
       if (H.mode === 'wheel' && H.running) world.boost = Math.min(0.7, world.boost + Math.abs(d) * 0.04);
@@ -502,19 +529,27 @@
   function updateCamera(dt) {
     const portrait = cw < ch * 1.1;
     const FW = portrait ? 780 : 1440, FH = 940;
-    // gentle close-up on her sleeping face in the morning
-    const zoomT = H && H.sleeping && (D.phase === 'sleep' || D.phase === 'dawn' || (D.phase === 'daylapse' && D.t < 2.5)) ? 1.55 : 1;
-    cam.z = dt > 0 ? G.approach(cam.z || 1, zoomT, 0.45, dt) : zoomT;
-    const zf = (cam.z - 1) / 0.55;
+    // gentle close-up on her heavy eyelids and sleeping face in the morning
+    const sleepy = H && (H.sleeping || H.lid >= 0) && (D.phase === 'sleep' || D.phase === 'dawn' || (D.phase === 'daylapse' && D.t < 2.5));
+    // and a quick push-in during the slow-motion climax
+    const climax = D.phase === 'climax' || world.slow > 0.05;
+    const zoomT = climax ? 1 + 1.9 * (D.phase === 'climax' ? 1 : world.slow) : sleepy ? 1.55 : 1;
+    const rate = climax ? 3.2 : (cam.z || 1) > 1.6 ? 2.5 : 0.45;
+    cam.z = dt > 0 ? G.approach(cam.z || 1, zoomT, rate, dt) : zoomT;
+    const zf = G.clamp((cam.z - 1) / 0.55, 0, 1);
     cam.s = Math.min(cw / FW, ch / FH) * cam.z;
     let tx = 800, ty = 530;
     if (portrait) {
       tx = G.clamp(H ? H.x : 800, FW / 2 + 20, G.VW - FW / 2 - 20);
       ty = Math.max(600, ch / (2 * Math.min(cw / FW, ch / FH)) - 20);   // keep the room's top edge on screen
     }
-    if (H) { tx = G.lerp(tx, H.x - 40, zf); ty = G.lerp(ty, H.y - 80, zf); }
-    cam.x = dt > 0 ? G.approach(cam.x, tx, 1.5, dt) : tx;
-    cam.y = dt > 0 ? G.approach(cam.y, ty, 1.5, dt) : ty;
+    if (H) {
+      const fx = climax || cam.z > 1.6 ? H.x + H.dir * 10 : H.x - 40, fy = climax || cam.z > 1.6 ? H.y - 45 : H.y - 80;
+      tx = G.lerp(tx, fx, zf); ty = G.lerp(ty, fy, zf);
+    }
+    const pr = climax ? 4 : 1.5;
+    cam.x = dt > 0 ? G.approach(cam.x, tx, pr, dt) : tx;
+    cam.y = dt > 0 ? G.approach(cam.y, ty, pr, dt) : ty;
     view = { x0: cam.x - cw / 2 / cam.s, x1: cam.x + cw / 2 / cam.s, y0: cam.y - ch / 2 / cam.s, y1: cam.y + ch / 2 / cam.s };
   }
 
@@ -570,9 +605,10 @@
     S.drawHouse(ctx);
     ctx.restore();
     if (H.mode === 'door') H.draw(ctx);
-    S.drawWheelBack(ctx, world.wheel);
+    const wv = world.timeScale < 0.999 ? Object.assign({}, world.wheel, { omega: world.wheel.omega * world.timeScale }) : world.wheel;
+    S.drawWheelBack(ctx, wv);
     if (H.mode === 'wheel') { H.drawShadow(ctx); H.draw(ctx); }
-    S.drawWheelFront(ctx, world.wheel);
+    S.drawWheelFront(ctx, wv);
     if (H.mode === 'floor' || H.mode === 'air') { H.drawShadow(ctx); H.draw(ctx); }
     S.drawBowl(ctx, world.bowlJiggle);
     for (const p of world.particles) S.drawChip(ctx, p.k, p.x, p.y, p.rot, p.s);
@@ -607,7 +643,9 @@
     const n = Math.round(sec * 30);
     for (let i = 0; i < n; i++) step(1 / 30);
   };
-  function step(dt) {
+  function step(rdt) {
+    updateClimax(rdt);
+    const dt = rdt * world.timeScale;      // simulation time (slowed during the climax)
     world.dt = dt;
     world.time += dt;
     updateDirector(dt);
@@ -615,12 +653,13 @@
     updateWheel(dt);
     updateParticles(dt);
     updateEffects(dt);
-    updateCamera(dt);
-    G.Audio.update(dt, {
-      wheelSpeed: Math.abs(world.wheel.omega) / world.wheel.omegaMax,
+    updateCamera(rdt);
+    G.Audio.update(rdt, {
+      wheelSpeed: Math.abs(world.wheel.omega) / world.wheel.omegaMax * world.timeScale,
       wheelRevs: world.wheel.omega * dt / G.TAU,
-      running: H.mode === 'wheel' && H.running,
-      stepRate: 4 + 14 * Math.abs(world.wheel.omega) / world.wheel.omegaMax,
+      running: H.mode === 'wheel' && H.running && world.slow < 0.3,
+      slow: world.slow,
+      stepRate: (4 + 14 * Math.abs(world.wheel.omega) / world.wheel.omegaMax) * world.timeScale,
       fling: world.fling,
       night: S.nightness(world.skyT),
       day: S.dayness(world.skyT),

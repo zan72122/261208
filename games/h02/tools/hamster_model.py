@@ -118,10 +118,11 @@ def build(pose):
                           rad=(0.34, 0.33, 0.24 * (0.35 + 0.65 * eo)), name='eye'))
     # ears (cupped discs)
     eb = P['ear_back']
+    ef = P.get('ear_flat', 0.0)      # ears pressed flat against the head (wind at full speed)
     for s in (-1, 1):
-        rot = rz(0.30 + 0.7 * eb) @ rx(s * (0.50 + 0.25 * eb)) @ ry(s * 0.55)
-        prims.append(Prim(T_ELL, M_EAR, 1, 0.12, c=(-0.05 - 0.18 * eb, 0.95 - 0.18 * eb, s * 0.60), rot=rot,
-                          rad=(0.11, 0.40, 0.37), name='ear'))
+        rot = rz(0.30 + 0.7 * eb + 0.75 * ef) @ rx(s * (0.50 + 0.25 * eb + 0.35 * ef)) @ ry(s * 0.55)
+        prims.append(Prim(T_ELL, M_EAR, 1, 0.12, c=(-0.05 - 0.18 * eb - 0.22 * ef, 0.95 - 0.18 * eb - 0.20 * ef, s * (0.60 + 0.04 * ef)),
+                          rot=rot, rad=(0.11, 0.40 * (1 - 0.22 * ef), 0.37 * (1 - 0.12 * ef)), name='ear'))
 
     # --- legs ---------------------------------------------------------------
     up = P['paws_up']
@@ -145,8 +146,20 @@ def build(pose):
         mid = (a_w + b_w) / 2 + np.array([-0.10, 0, 0])
         prims.append(Prim(T_CAP, M_PAW, 2, 0.20, a=a_w, b=mid, r=0.24, name='uarm'))
         prims.append(Prim(T_CAP, M_PAW, 2, 0.12, a=mid, b=b_w, r=0.15, name='farm'))
-        prims.append(Prim(T_ELL, M_PAW, 2, 0.08, c=b_w + np.array([0.10, -0.02, 0]), rot=rz(-0.2 if up else 0.0),
-                          rad=(0.22, 0.09, 0.16), name='fpaw'))
+        grip = P.get('grip', 0.0) > 0 and up <= 0
+        P.setdefault('_feet', {})['f' + side] = (np.array(b_w, float) + np.array([0.15, -0.08, 0]), up <= 0 and P['flift' + side] < 0.02)
+        if grip and P['flift' + side] < 0.02:
+            # planted: palm pressed flat, four little fingers spread over the tread
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.06, c=b_w + np.array([0.08, -0.04, 0]), rad=(0.24, 0.07, 0.19), name='fpaw'))
+            for dz in (-0.14, -0.05, 0.05, 0.14):
+                prims.append(Prim(T_ELL, M_PAW, 2, 0.03, c=b_w + np.array([0.30 - 0.25 * dz * dz, -0.05, dz]), rot=ry(-dz * 1.5),
+                                  rad=(0.085, 0.045, 0.045), name='finger'))
+        elif grip:
+            # in the air: fingers curled under
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.06, c=b_w + np.array([0.06, 0.0, 0]), rot=rz(-0.9), rad=(0.17, 0.10, 0.14), name='fpaw'))
+        else:
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.08, c=b_w + np.array([0.10, -0.02, 0]), rot=rz(-0.2 if up else 0.0),
+                              rad=(0.22, 0.09, 0.16), name='fpaw'))
 
         # hind legs
         hip = rump_c + np.array([0.15, -0.45, s * 0.80])
@@ -159,7 +172,18 @@ def build(pose):
             heel = np.array([hip_w[0] - 0.15, 0.12, s * 0.82])
             toe = heel + np.array([0.80, -0.02, 0])
         prims.append(Prim(T_CAP, M_PAW, 2, 0.25, a=hip_w, b=heel + np.array([0, 0.08, 0]), r=0.32, name='thigh'))
-        prims.append(Prim(T_ELL, M_PAW, 2, 0.10, c=(heel + toe) / 2, rot=rz(0.06), rad=(0.46, 0.11, 0.20), name='hfoot'))
+        P['_feet']['h' + side] = (np.array((heel + toe) / 2, float) + np.array([0.2, -0.10, 0]), P['upright'] <= 0.5 and lift < 0.02)
+        if P.get('grip', 0.0) > 0 and P['upright'] <= 0.5 and lift < 0.02:
+            # planted hind foot: sole flat, toes fanned out and gripping
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.08, c=(heel + toe) / 2 + np.array([0, -0.02, 0]), rot=rz(0.03), rad=(0.46, 0.09, 0.22), name='hfoot'))
+            for dz in (-0.16, -0.055, 0.055, 0.16):
+                prims.append(Prim(T_ELL, M_PAW, 2, 0.03, c=toe + np.array([0.12 - 0.3 * dz * dz, -0.04, dz]), rot=ry(-dz * 1.6),
+                                  rad=(0.10, 0.045, 0.05), name='toe'))
+        elif P.get('grip', 0.0) > 0 and P['upright'] <= 0.5:
+            # pushing off / swinging: foot tipped, toes pointing down and back
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.10, c=(heel + toe) / 2 + np.array([0, 0.06, 0]), rot=rz(-0.55), rad=(0.44, 0.11, 0.18), name='hfoot'))
+        else:
+            prims.append(Prim(T_ELL, M_PAW, 2, 0.10, c=(heel + toe) / 2, rot=rz(0.06), rad=(0.46, 0.11, 0.20), name='hfoot'))
 
     # tail
     prims.append(Prim(T_ELL, M_TAIL, 0, 0.15, c=rump_c + np.array([-1.30, -0.25 + 0.2 * P['tail'], 0]), rot=rz(0.5),

@@ -46,6 +46,14 @@
     src2.connect(hp); hp.connect(g2); g2.connect(A.master);
     src2.start(0, 0.7);
     A.flingGain = g2;
+    // low rushing air, heard only in the slow-motion close-up
+    const src3 = ctx.createBufferSource();
+    src3.buffer = buf; src3.loop = true;
+    const lp3 = ctx.createBiquadFilter(); lp3.type = 'lowpass'; lp3.frequency.value = 520; lp3.Q.value = 0.7;
+    const g3 = ctx.createGain(); g3.gain.value = 0;
+    src3.connect(lp3); lp3.connect(g3); g3.connect(A.master);
+    src3.start(0, 1.1);
+    A.airGain = g3; A.airLP = lp3;
     A.ready = true;
   };
 
@@ -119,6 +127,18 @@
     const base = 2400 + Math.random() * 1200;
     for (let i = 0; i < n; i++) tone(base * (0.95 + Math.random() * 0.1), t + i * 0.13, 0.08, (vol || 0.03), 'sine', base * 1.5);
   };
+  A.whoosh = function () {      // everything slows down
+    if (!A.ready) return;
+    const t = A.ctx.currentTime;
+    tone(880, t, 0.9, 0.04, 'sine', 330);
+    tone(1320, t + 0.05, 0.7, 0.015, 'sine', 495);
+  };
+  A.pat = function (hind) {      // a paw grips the tread (slow motion)
+    if (!A.ready) return;
+    const t = A.ctx.currentTime;
+    tone(hind ? 150 : 190, t, 0.09, 0.05, 'sine', hind ? 110 : 140);
+    noiseBurst(t, 0.03, 0.02, 1400, 2);
+  };
   A.lullaby = function () {
     if (!A.ready) return;
     const t = A.ctx.currentTime + 0.1;
@@ -160,6 +180,8 @@
       }
     }
     A.flingGain.gain.setTargetAtTime(s.fling ? 0.14 : 0.0, t, s.fling ? 0.15 : 0.5);
+    A.airGain.gain.setTargetAtTime(0.16 * (s.slow || 0), t, 0.2);
+    A.airLP.frequency.setTargetAtTime(380 + 300 * Math.sin(t * 2.1) * (s.slow || 0), t, 0.2);
     // ambience
     A.nextCricket -= dt;
     if (A.nextCricket <= 0) {

@@ -31,6 +31,21 @@ def run(ph, fast=False):
     )
 
 
+def runfast(ph):
+    """Flat-out gallop: body long and low, head pushed forward, ears flat,
+    coat streaming in the wind, fingers and toes spread on the tread."""
+    p = run(ph)
+    a = TAU * ph
+    p.update(
+        stretch=p['stretch'] + 0.06, squash=0.88, by=p['by'] - 0.10,
+        bpitch=p['bpitch'] - 0.04, hpitch=-0.10 - 0.06 * math.sin(a), hfwd=0.22, hup=-0.06,
+        ear_back=1.0, ear_flat=1.0, wind=1.0, flutter=2 * ph, grip=1.0, tail=0.6,
+    )
+    for k in ('flL', 'flR', 'hlL', 'hlR'):
+        p[k] *= 1.08
+    return p
+
+
 def walk(ph):
     a = TAU * ph
     return dict(
@@ -119,6 +134,14 @@ for i in range(2):
     TABLE['dig%d' % i] = (lambda i=i: dig(i / 2 + 0.25))
 for i in range(8):
     TABLE['runz%d' % i] = (lambda i=i: run(i / 8) | dict(eye=0.42, ear_back=0.75))
+for i in range(8):
+    TABLE['runfast%d' % i] = (lambda i=i: runfast(i / 8))
+    # sleepy run with the lids almost shut (for heavy, slow blinks at dawn)
+    TABLE['runzc%d' % i] = (lambda i=i: run(i / 8) | dict(eye=0.06, ear_back=0.75))
+# nodding off: lids sink step by step while the head droops (nod5 == loaf_closed)
+NOD = [(0.78, 0.0), (0.58, 0.12), (0.40, 0.24), (0.24, 0.36), (0.11, 0.48)]
+for i, (e, nd) in enumerate(NOD):
+    TABLE['nod%d' % i] = (lambda e=e, nd=nd: loaf(eye=e, nod=nd))
 for i in range(2):
     TABLE['drink%d' % i] = (lambda i=i: drink(i / 2 + 0.25))
 

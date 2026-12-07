@@ -9,6 +9,7 @@ from PIL import Image
 from hamster_model import build, rx, ry, M_BODY, M_HEAD, M_EYE, M_NOSE, M_EAR, M_PAW, M_TAIL, T_EAR
 from sdf_render import pack, march
 
+TAU_ = 2 * math.pi
 V = rx(0.22) @ ry(-0.55)          # camera: slightly from above, face turned toward the viewer
 VIEW = np.array([0.0, 0.0, 1.0])
 L_KEY = np.array([-0.18, 0.85, 0.50]); L_KEY /= np.linalg.norm(L_KEY)
@@ -224,6 +225,11 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
     is_eye = (m == M_EYE)
     shade = np.where(is_eye, 1.0, light)
     surf = col * shade[:, None]
+    wind = float(P.get('wind', 0.0))
+    if wind > 0:
+        # wind parts the coat: the grey undercoat shows between the tufts
+        uw = (0.55 * wind * sandy)[:, None]
+        surf = surf * (1 - uw) + UNDER[None] * 0.85 * shade[:, None] * uw
     # wet nose highlight
     if nm.any():
         hh = L_KEY + VIEW; hh /= np.linalg.norm(hh)
@@ -282,19 +288,53 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
     hp = pc[hidx]
     hn = n[hidx]
     hf = flow[hidx]
+    if wind > 0:
+        wc = V @ np.array([-1.0, 0.05, 0.0])
+        wc /= np.linalg.norm(wc)
+        hf = hf * (1 - 0.8 * wind) + wc[None] * (0.8 * wind) * (np.linalg.norm(hf, axis=1)[:, None] + 0.2)
     hf = hf + rng.randn(nh, 3) * 0.18
     tng = hf - (np.sum(hf * hn, 1))[:, None] * hn
     tng /= (np.linalg.norm(tng, axis=1)[:, None] + 1e-9)
     side = 1 - np.abs(hn[:, 2])                   # silhouette hairs stick out more
     lift = np.radians(rng.uniform(10, 30, nh) + 25 * side ** 2)
+    windward = np.zeros(nh)
+    if wind > 0:
+        windward = np.clip(-(hn @ wc), 0, 1)                  # facing the wind: pressed flat
+        lee = np.clip(hn[:, 1] * 0.7 + side * 0.6, 0, 1)      # back and outline: lifted and streaming
+        lift = lift * (1 - 0.6 * wind * windward) + np.radians(12) * wind * lee
     d0 = tng * np.cos(lift)[:, None] + hn * np.sin(lift)[:, None]
     grav = np.array([0, -1.0, 0]) - np.outer(hn @ np.array([0, -1.0, 0]), np.ones(3)) * hn
     lay = tng * 0.85 + hn * (0.10 + 0.25 * side)[:, None] + grav * 0.18
     lay /= np.linalg.norm(lay, axis=1)[:, None]
     Lh = hairlen[hidx] * rng.uniform(0.7, 1.25, nh)
+    if wind > 0:
+        Lh = Lh * (1 + 0.30 * wind * (1 - windward))
     P0 = hp
     P1 = hp + d0 * (Lh * 0.5)[:, None]
     P2 = hp + lay * (Lh * 0.95)[:, None]
+    if wind > 0:
+        # tufts: neighbouring hairs gather at their tips (clumps keyed to the skin, so
+        # they stay the same tufts from frame to frame) and each tuft flutters
+        hb, hhd, whh = pb[hidx], ph[hidx], wh[hidx]
+        jit = np.stack([vnoise(hb * 1.0 + 3.1 * k, 0.5, 7 + k) for k in range(3)], 1) - 0.5
+        cb = np.floor(hb / 0.25 + jit * 0.9).astype(np.int64)
+        ch_ = np.floor(hhd / 0.16 + jit * 0.9).astype(np.int64)
+        key_b = (cb[:, 0] * 73856093) ^ (cb[:, 1] * 19349663) ^ (cb[:, 2] * 83492791)
+        key_h = (ch_[:, 0] * 73856093) ^ (ch_[:, 1] * 19349663) ^ (ch_[:, 2] * 83492791) ^ 0x5bd1e995
+        key = np.where(whh > 0.5, key_h, key_b) & 0x7fffffff
+        uniq, cid = np.unique(key, return_inverse=True)
+        nc = len(uniq)
+        cnt = np.maximum(1, np.bincount(cid, minlength=nc))[:, None]
+        tipm = np.stack([np.bincount(cid, P2[:, k], nc) for k in range(3)], 1) / cnt
+        midm = np.stack([np.bincount(cid, P1[:, k], nc) for k in range(3)], 1) / cnt
+        nrm_c = np.stack([np.bincount(cid, hn[:, k], nc) for k in range(3)], 1) / cnt
+        lc = np.bincount(cid, Lh, nc) / cnt[:, 0]
+        crand = (np.sin(uniq.astype(np.float64) * 12.9898) * 43758.5453) % 1.0
+        fl = 0.5 + 0.5 * np.sin(TAU_ * (P.get('flutter', 0.0) + crand))
+        tipm = tipm + nrm_c * (lc * (0.03 + 0.20 * fl) * wind)[:, None] + wc[None] * (lc * (0.30 + 0.30 * fl) * wind)[:, None]
+        cs = 0.86 * wind * (1 - 0.5 * windward)
+        P2 = P2 + (tipm[cid] - P2) * cs[:, None]
+        P1 = P1 + (midm[cid] - P1) * (0.35 * cs)[:, None]
     # colours
     hc0 = col[hidx] * (1 + rng.randn(nh, 1) * 0.045)
     sand_h = sandy[hidx]
@@ -304,7 +344,7 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
     hs = shade[hidx]
     rimh = rimv[hidx]
 
-    K = int(math.ceil(0.42 * S * 1.1))
+    K = int(math.ceil(0.42 * S * 1.1 * (1 + 0.55 * wind)))
     order = rng.permutation(nh)
     nb = 6
     acc_img = img.copy()
@@ -319,7 +359,7 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
         p0, p1, p2 = P0[sel][:, None], P1[sel][:, None], P2[sel][:, None]
         pts = (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t * t * p2            # (n,K,3)
         # number of samples actually needed per hair
-        lpx = Lh[sel] * S
+        lpx = Lh[sel] * S * (1 + 0.5 * wind)
         use = ts[None, :] <= 1.0
         use = use & (np.arange(K)[None, :] < np.maximum(2, (lpx * 1.1)).astype(int)[:, None])
         tt = (np.arange(K)[None, :] / np.maximum(1, (lpx * 1.1).astype(int))[:, None])
@@ -409,7 +449,14 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
     rgb = np.clip(rgb, 0, 1) ** (1 / 1.0)
     rgba = np.dstack([rgb, aa])
 
-    # anchors (in output pixels)
+    anchors = compute_anchors(frames, P, x0, y0, px_per_cm)
+    return rgba, np.clip(rr, 0, 2) / 2, anchors
+
+
+def compute_anchors(frames, P, x0, y0, px_per_cm):
+    """anchor points (output pixels) for whiskers, eye, nose, feet ..."""
+    body, head = frames[0], frames[1]
+
     def proj(p_world):
         q = V @ p_world
         return [float((q[0] - x0) * px_per_cm), float((y0 - q[1]) * px_per_cm)]
@@ -418,11 +465,23 @@ def render(pose, px_per_cm=56, ss=3, box=(8.4, 7.2, 4.2, 0.6), seed=1, hair_dens
         whiskerN=proj(head.pt((1.20, -0.32, 0.45))),
         whiskerF=proj(head.pt((1.20, -0.32, -0.45))),
         eye=proj(head.pt((0.62, 0.22, 0.76))),
+        eyeTop=proj(head.pt((0.62, 0.55, 0.76))),
         head=proj(head.pt((0.1, 0.4, 0))),
         center=proj(body.pt((0, 0, 0))),
+        rump=proj(body.pt((-1.6, 0, 0))),
+        chest=proj(body.pt((1.3, 0, 0))),
         headdir=[float((V @ head.r[:, 0])[0]), float(-(V @ head.r[:, 0])[1])],
+        eo=float(P['eye']),
     )
-    return rgba, np.clip(rr, 0, 2) / 2, anchors
+    for k, (fp, contact) in P.get('_feet', {}).items():
+        anchors['foot_' + k] = proj(fp) + [1 if contact else 0]
+    return anchors
+
+
+def anchors_for(pose, px_per_cm=56, box=(8.4, 7.2, 4.2, 0.6)):
+    W_cm, H_cm, ox_cm, oy_cm = box
+    prims, frames, P = build(pose)
+    return compute_anchors(frames, P, -ox_cm, H_cm - oy_cm, px_per_cm)
 
 
 if __name__ == '__main__':
